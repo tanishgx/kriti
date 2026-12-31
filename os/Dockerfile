@@ -46,14 +46,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       linux-image-generic-hwe-24.04 linux-firmware initramfs-tools zstd \
       systemd systemd-sysv systemd-boot-efi systemd-resolved systemd-timesyncd dbus dbus-user-session libpam-systemd polkitd \
       network-manager wpasupplicant wireless-regdb ca-certificates curl iproute2 iputils-ping \
-      sudo kbd console-setup locales bash-completion less nano vim-tiny git htop file unzip man-db \
+      sudo kbd console-setup locales bash-completion less nano vim-tiny git htop file unzip man-db w3m \
       python3 python3-pip python3-blessed python3-requests python3-psutil python3-pil python3-numpy \
       python3-apscheduler python3-pyperclip xclip \
       xvfb openbox xdotool ffmpeg xdg-utils fonts-dejavu-core fonts-noto-color-emoji \
-      mousepad galculator pcmanfm epiphany-browser \
+      mousepad galculator pcmanfm epiphany-browser adwaita-icon-theme librsvg2-common \
  && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt \
-    pip install --break-system-packages --no-cache-dir sqlite-vec
+    pip install --break-system-packages --no-cache-dir sqlite-vec ddgs
 COPY --from=opensky /usr/local/bin/node /usr/local/bin/node
 COPY --from=opensky /opt/opensky /opt/opensky
 COPY --from=ollama /usr/bin/ollama /usr/bin/ollama
@@ -72,6 +72,7 @@ RUN set -e; \
     mkdir -p /efi /var/lib/ollama/models; chown -R ollama:ollama /var/lib/ollama; \
     sed -i 's|</applications>|<application class="*"><maximized>yes</maximized></application></applications>|' /etc/xdg/openbox/rc.xml; \
     grep -q '<maximized>yes' /etc/xdg/openbox/rc.xml; \
+    /usr/lib/x86_64-linux-gnu/glib-2.0/glib-compile-schemas --strict /usr/share/glib-2.0/schemas; \
     sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen; locale-gen; echo LANG=en_US.UTF-8 > /etc/default/locale; \
     printf 'CHARMAP="UTF-8"\nCODESET="Uni2"\nFONTFACE="Terminus"\nFONTSIZE="16"\n' > /etc/default/console-setup; \
     printf 'network:\n  version: 2\n  renderer: NetworkManager\n' > /etc/netplan/01-kriti.yaml; chmod 600 /etc/netplan/01-kriti.yaml; \

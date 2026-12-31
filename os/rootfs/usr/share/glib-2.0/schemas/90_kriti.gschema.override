@@ -1,0 +1,2 @@
+[org.gnome.Epiphany]
+restore-session-policy='crashed'

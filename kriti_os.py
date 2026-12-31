@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import unicodedata
 
 import requests
@@ -33,6 +34,7 @@ DEFAULT_VISION = os.environ.get("KRITI_VISION_MODEL", "qwen3-vl:4b-instruct")
 OPENSKY_BIN    = os.environ.get("KRITI_OPENSKY", "kriti-opensky")
 
 MAX_STEPS    = 8      # model turns per request before handing control back
+PAGE_WAIT    = 8      # seconds a website gets to appear before Opensky looks
 OUTPUT_LIMIT = 2500   # characters of a command's output the model gets to see
 
 PROMPT = """
@@ -43,9 +45,12 @@ sentences. Use plain text, no Markdown.
 You have full use of this computer through these actions:
 - SHELL runs any bash command: create, move, edit and delete files, install and
   run programs, manage services and the network, look things up on this system.
-- OPENSKY does a task in a graphical app or on a website, on a hidden screen with
-  a browser, text editor, calculator and file manager. Use it only when a command
-  can't do the job. Describe the whole task in one sentence.
+  Read a web page with: w3m -dump https://example.org
+  Search the web with: w3m -dump "https://lite.duckduckgo.com/lite/?q=some+words"
+- OPENSKY clicks and types in a graphical app or on a website, on a hidden screen
+  with a browser, text editor, calculator and file manager. It is slow, so use it
+  only when a command can't do the job. Describe the whole task in one sentence,
+  with the website's address if there is one, exactly as he gave it.
 The computer shows him each command and he approves or declines it there. So call
 the action right away. Never ask for permission in text, never say you can't, and
 never just describe the command. Nobody can type into a running command, so use
@@ -62,10 +67,12 @@ How to work:
 - Never claim that something worked before you have seen its result.
 - If he declines a command, don't try it another way. Ask what he wants.
 - Answer questions, sums and writing yourself, without an action, when you can.
+- You can't know today's news, weather or prices. Look them up with an action, or
+  say that you couldn't.
 
 If you have no tools to call, write the action alone on its own line instead:
 [[SHELL:ls -la]]
-[[OPENSKY:open example.org in the browser and read out the heading]]
+[[OPENSKY:in the calculator work out 12*7 and read out the result]]
 [[DONE:task id]]  [[UNDONE:task id]]  [[QUEST_DONE:quest id:milestone number]]
 [[ADD_TASK:what to do|area|value]]  [[ADD_RECURRING:what|area|value|daily]]
 [[ADD_QUEST:title|step one;step two|bonus|YYYY-MM-DD]]
@@ -92,6 +99,8 @@ TOOLS += [kriti_tools._schema(n, d, [(a, "string", ad, True)])
 # A tag is one line, so a line break inside a command travels as this character.
 _NEWLINE = "\ue000"
 _TAG_LINE = re.compile(r"^\s*\[\[(SHELL|OPENSKY):(.*)\]\]\s*$")
+# Small models now and then write "SHELL ls -la" and forget the brackets.
+_BARE_LINE = re.compile(r"^\s*`*(SHELL|OPENSKY)[: ]\s*([^`]+?)`*\s*$")
 
 
 def to_tag(name, args):
@@ -113,6 +122,10 @@ def split_actions(reply):
             actions.append((m.group(1), m.group(2).strip().replace(_NEWLINE, "\n")))
         else:
             rest.append(line)
+    m = _BARE_LINE.match(reply.rstrip().rpartition("\n")[2]) if not actions else None
+    if m:
+        actions.append((m.group(1), m.group(2)))
+        rest = reply.rstrip().splitlines()[:-1]
     return "\n".join(rest), actions
 
 
@@ -232,12 +245,64 @@ def run_shell(command):
         listening = False
 
 
-def run_opensky(task, model):
+def small_memory():
+    """Both models and a browser need about 15 GB, too much for a 16 GB computer."""
+    try:
+        import psutil
+        return psutil.virtual_memory().total < 20 * 1024 ** 3
+    except Exception:
+        return False
+
+
+def unload(state, model):
+    """Have Ollama free a model's memory. It loads again by itself when needed."""
+    try:
+        requests.post(state.get("ollama_host", "http://localhost:11434") + "/api/generate",
+                      json={"model": model, "keep_alive": 0}, timeout=30)
+    except requests.RequestException:
+        pass
+
+
+_last_page = None    # the address opened last
+_ADDRESS = re.compile(r"https?://[^\s'\"<>]+[^\s'\"<>.,;:!?)]")
+
+
+def open_page(task):
+    """Open the website a task names, so that Opensky needn't spend several slow
+    steps on finding the address bar. Returns the task, with a note if it did.
+    Raises requests.RequestException if the website can't be reached."""
+    global _last_page
+    m = _ADDRESS.search(task)
+    if not m or not shutil.which("xdg-open"):
+        return task
+    note = "\n(The page is already open in the browser on the screen.)"
+    # Opening the same page again would lose what the last task did on it.
+    if m.group() == _last_page and subprocess.call(
+            ["pgrep", "-u", str(os.getuid()), "epiphany"], stdout=subprocess.DEVNULL) == 0:
+        return task + note
+    requests.get(m.group(), stream=True, timeout=15).close()
+    _last_page = m.group()
+    print(color(f"  opening {printable(m.group())}", "dim"))
+    subprocess.Popen(["xdg-open", m.group()], stdin=subprocess.DEVNULL, start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(PAGE_WAIT)
+    return task + note
+
+
+def run_opensky(task, state):
     """Give one task to Opensky. It asks for approval on /dev/tty by itself.
     Returns (ok, final answer or error)."""
+    model, chat = state.get("vision_model") or DEFAULT_VISION, state.get("ollama_model")
     if not shutil.which(OPENSKY_BIN):
         return False, "Opensky isn't installed here (it comes with the Kriti OS image)."
     ok, final = False, "Opensky stopped without an answer."
+    try:
+        task = open_page(task)
+    except requests.RequestException as e:
+        return False, f"The website can't be reached ({type(e).__name__}). Is the address right, and is the computer online?"
+    swap = small_memory() and model != chat
+    if swap:
+        unload(state, chat)
     proc = subprocess.Popen([OPENSKY_BIN, "--model", model, "--json", "--", task],
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
     try:
@@ -256,10 +321,15 @@ def run_opensky(task, model):
                 ok, final = True, event.get("text", "") or "Done"
             elif kind == "error":
                 ok, final = False, event.get("message", "")
+                if final.startswith("Missing local model response"):
+                    final = "Opensky's model had no answer. Maybe the screen isn't what it expected."
         proc.wait()
     except KeyboardInterrupt:
         proc.wait()   # Ctrl+C reached Opensky too; let it finish its current step
         return False, "Stopped by the user."
+    finally:
+        if swap:
+            unload(state, model)
     return ok, final
 
 
@@ -275,7 +345,7 @@ def perform(action, payload, state, untrusted):
         print(color(f"  exit {code}", "dim" if code == 0 else "red"))
         body = f"$ {payload}\n{printable(output).strip() or '(no output)'}\n(exit code {code})"
         return kriti.untrusted_block("COMMAND RESULT", body), code == 0
-    ok, text = run_opensky(payload, state.get("vision_model") or DEFAULT_VISION)
+    ok, text = run_opensky(payload, state)
     print(color("  " + ("✓ " if ok else "✗ ") + printable(text), "bright_green" if ok else "red"))
     result = kriti.untrusted_block("OPENSKY RESULT", f"{'Finished' if ok else 'Failed'}: {text}")
     if ok:
@@ -322,6 +392,13 @@ class ReplyPrinter:
 _WHITELIST = re.compile(r"\nWHITELIST \(.*?\n- Searchable[^\n]*\n", re.S)
 
 
+def web_search_on(persona):
+    if not kriti._WEBSEARCH_AVAILABLE:
+        return False
+    web = kriti.kriti_websearch
+    return web.load_config().get("enabled", True) and web.persona_allows_web(persona)
+
+
 def prepare(state, text):
     """What a request starts with: (system prompt, live status, untrusted, persona, tools).
 
@@ -334,6 +411,8 @@ def prepare(state, text):
         persona = kriti.kriti_personas.get_active_persona()
         system = kriti.kriti_personas.compose_system_prompt(PROMPT, persona)
     offered = [t for t in TOOLS if permitted(t["function"]["name"], persona)]
+    if not web_search_on(persona):
+        offered = [t for t in offered if t["function"]["name"] != "WEB_SEARCH"]
     content, untrusted = kriti.build_turn_system_prompt(state, text)
     _, mark, status = content.partition("\nLIVE STATUS (")
     status = _WHITELIST.sub("\n", mark + status) + f"\nCurrent folder: {os.getcwd()}\n"
@@ -341,11 +420,18 @@ def prepare(state, text):
 
 
 def ask_model(state, messages, offered, **options):
-    # Thinking first is slow on a processor, and the steps are small ones.
-    return kriti.call_kriti_stream(
-        messages, state.get("ollama_host", "http://localhost:11434"), state["ollama_model"],
-        print_output=False, tool_mode="hybrid", tools=offered, to_tag=to_tag, think=False,
-        timeout=600, **options)
+    for last_try in (False, True):
+        try:
+            # Thinking first is slow on a processor, and the steps are small ones.
+            return kriti.call_kriti_stream(
+                messages, state.get("ollama_host", "http://localhost:11434"),
+                state["ollama_model"], print_output=False, tool_mode="hybrid", tools=offered,
+                to_tag=to_tag, think=False, timeout=600, **options)
+        except requests.HTTPError as e:
+            # A server error means the model died, usually because memory ran out.
+            if last_try or e.response is None or e.response.status_code < 500:
+                raise
+            print(color("the model stopped, starting it again…", "dim"))
 
 
 _warming = None   # the warm-up thread, once started
@@ -372,6 +458,9 @@ def warm_up(state):
 CHAT_FILE    = os.path.join(kriti.SAVE_DIR, "kriti_os_chat.json")
 CHAT_KEEP    = 16     # messages
 RESULT_KEEP  = 600    # characters of an old result
+# The model reads 8192 tokens at most, and Ollama silently drops what's over. Her
+# instructions take about 1600, and an answer that writes a file needs room too.
+CONVERSATION_LIMIT = 5000   # tokens
 
 
 def load_chat():
@@ -399,6 +488,33 @@ def shorten(result):
     return result[:half] + "\n…\n" + result[-half:]
 
 
+# Gemma takes one token per digit and sign, and about one per short word.
+_TOKEN = re.compile(r"[^\W\d_]{1,6}|\d|_|[^\w\s]|\n+")
+
+
+def tokens(text):
+    """Roughly how many tokens a text is. Measured: at most 15% too low."""
+    return len(_TOKEN.findall(text))
+
+
+_AFTER_RESULT = "\nThat is the result, not a new request. "
+
+
+def fit(messages):
+    """Make a conversation fit the model: shorten old results, then drop the oldest
+    messages. The system prompt and the last message, which holds or repeats the
+    request, always stay whole."""
+    def size():
+        return sum(tokens(m["content"]) for m in messages[1:])
+    for m in messages[1:-1]:
+        if size() <= CONVERSATION_LIMIT:
+            return
+        if m["role"] == "user" and m["content"].startswith("\n<<<UNTRUSTED"):
+            m["content"] = shorten(m["content"].partition(_AFTER_RESULT)[0])
+    while len(messages) > 2 and (size() > CONVERSATION_LIMIT or messages[1]["role"] != "user"):
+        del messages[1]
+
+
 def request(state, text):
     """Work on one request until Kriti stops asking for actions."""
     if _warming is not None and _warming.is_alive():
@@ -411,6 +527,7 @@ def request(state, text):
                 {"role": "user", "content": f"{status}\nMY REQUEST: {text}"}]
     record = [*history, {"role": "user", "content": text}]   # what the next request sees
 
+    fit(messages)
     worked = None    # the last action, if it succeeded
     for _ in range(MAX_STEPS):
         print(color("  kriti › ", "magenta"), end="", flush=True)
@@ -419,6 +536,8 @@ def request(state, text):
         out.end()
 
         rest, actions = split_actions(reply)
+        if actions and "[[" not in reply:   # keep the right form, she copies what she sees
+            reply = f"{rest}\n[[{actions[0][0]}:{actions[0][1]}]]"
         _, notes, pending = kriti.parse_kriti_actions(
             rest, state, confirm=kriti._confirm_action if untrusted else None)
         for note in notes:
@@ -427,12 +546,16 @@ def request(state, text):
             if p["type"] == "pomodoro":
                 kriti._run_pomodoro_session(p["minutes"], state)
         record.append({"role": "assistant", "content": reply.strip() or "(no reply)"})
-        if not actions:
+        found = None if actions else state.pop("_web_results", None)
+        if not actions and not found:
             break
 
         # One at a time, so she sees each result before deciding what's next.
-        action, payload = actions[0]
-        if actions[0] == worked:
+        action, payload = actions[0] if actions else ("WEB_SEARCH", "")
+        if found:
+            result = kriti.untrusted_block("WEB SEARCH RESULTS",
+                                           kriti.kriti_websearch.format_web_results(found))
+        elif actions[0] == worked:
             # Small models sometimes repeat a step. Remind her once before asking him.
             result, worked = (f"You just did this {action} and it worked, so it wasn't run again. "
                               "Only if he wants it done twice, call it again."), None
@@ -447,9 +570,10 @@ def request(state, text):
         save_chat(record)   # so nothing is lost if the next step is interrupted
         messages.append({"role": "assistant", "content": reply.strip()})
         messages.append({"role": "user", "content":
-                         f"{result}\nThat is the result, not a new request. My request was: {text}\n"
+                         f"{result}{_AFTER_RESULT}My request was: {text}\n"
                          "Take the next action if something is left to do. "
                          "Otherwise tell me the outcome in one or two sentences."})
+        fit(messages)
     else:
         print(color(f"  Paused after {MAX_STEPS} steps. Say \"continue\" to go on.", "yellow"))
 
@@ -535,11 +659,11 @@ def handle(line, state):
         print(HELP)
     elif word == "/do":
         if rest:
-            ok, text = run_opensky(rest, state.get("vision_model") or DEFAULT_VISION)
+            ok, text = run_opensky(rest, state)
             print(color("  " + ("✓ " if ok else "✗ ") + printable(text),
                         "bright_green" if ok else "red"))
         else:
-            print(color("  Usage: /do open example.org in the browser and read out the heading", "dim"))
+            print(color("  Usage: /do on https://example.org click More information and read out the heading", "dim"))
     elif word == "/life":
         kriti.main_menu(state)
         clr()

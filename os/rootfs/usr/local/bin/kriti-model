@@ -14,7 +14,7 @@ fi
 unit=kriti-model-download
 systemd-run --quiet --collect --unit=$unit --uid=ollama --gid=ollama \
   -E HOME=/var/lib/ollama -E OLLAMA_MODELS=/var/lib/ollama/models \
-  -E OLLAMA_NOPRUNE=1 -E OLLAMA_HOST=127.0.0.1:11435 \
+  -E OLLAMA_NOPRUNE=1 -E OLLAMA_NO_CLOUD=1 -E OLLAMA_HOST=127.0.0.1:11435 \
   ${HTTPS_PROXY:+-E HTTPS_PROXY="$HTTPS_PROXY"} ${SSL_CERT_FILE:+-E SSL_CERT_FILE="$SSL_CERT_FILE"} \
   /usr/bin/ollama serve
 trap 'systemctl stop $unit' EXIT INT TERM

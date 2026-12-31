@@ -1,14 +1,34 @@
 #!/usr/bin/env node
-// Runs Opensky's own CLI on Kriti OS's hidden display, with two differences:
-// only the local Ollama provider exists, and typing also works when the person
-// answers on the computer's own text console.
+// Runs Opensky's own CLI on Kriti OS's hidden display, with three differences:
+// only the local Ollama provider exists, typing also works when the person
+// answers on the computer's own text console, and the pointer goes to a click's
+// target before the approval instead of after it.
 //
 // Opensky refuses to type if the window in front could be the terminal that
 // asked for approval. It can only rule that out for SSH. A text console or a
 // serial line isn't a window at all, so it can't be the one in front either.
 // Any other terminal still goes through Opensky's own check.
+const { execFileSync } = require("node:child_process");
 const { readFileSync } = require("node:fs");
+const { setTimeout: sleep } = require("node:timers/promises");
 const root = process.env.OPENSKY_HOME || "/opt/opensky";
+
+// Opensky refuses to click if the target looks different from when it asked.
+// Buttons light up under the pointer, so on most websites its own move there
+// would set that off. With the pointer there first, they are lit before it
+// looks. Nobody else uses this display's pointer. Must come before the CLI loads.
+const target = require(root + "/app/headless/target");
+const { bindTarget } = target;
+target.bindTarget = async (steps, screen, options) => {
+  const first = steps.find((s) => s.action !== "move");
+  if (first?.action.includes("click") && first.x != null && first.y != null) {
+    const b = await screen.bounds();
+    const at = [b.x + (first.x * b.width) / 1000, b.y + (first.y * b.height) / 1000];
+    execFileSync("xdotool", ["mousemove", ...at.map((v) => String(Math.floor(v)))]);
+    await sleep(1200); // long enough for a tooltip to appear as well
+  }
+  return bindTarget(steps, screen, options);
+};
 const { main, providers } = require(root + "/app/headless/cli");
 const { safeToType } = require(root + "/app/headless/remote");
 
