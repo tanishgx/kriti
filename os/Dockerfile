@@ -5,6 +5,8 @@
 # Behind a proxy that re-signs HTTPS, add --secret id=ca,src=your-ca-bundle.crt
 
 ARG OLLAMA_VERSION=0.40.26
+# Set to anything to leave the models out. The PC downloads them itself, once.
+ARG KRITI_LITE=
 FROM ollama/ollama:${OLLAMA_VERSION} AS ollama
 # Processor only. The graphics card libraries are 4 GB and need extra drivers.
 RUN rm -rf /usr/lib/ollama/*cuda* /usr/lib/ollama/vulkan /usr/lib/ollama/include
@@ -12,7 +14,10 @@ RUN rm -rf /usr/lib/ollama/*cuda* /usr/lib/ollama/vulkan /usr/lib/ollama/include
 # The models, downloaded once and built into the image. gemma4 is the brain. In
 # our tests on a calculator, qwen3-vl:4b-instruct found the right button 4 times
 # out of 4, and Opensky's own default, the 2b one, never clicked at all.
-FROM ollama AS models
+#
+# This stage and "pack" only make data, so they run on the building computer's own
+# processor. On an Apple Silicon Mac just the rest has to be emulated.
+FROM --platform=$BUILDPLATFORM ollama/ollama:${OLLAMA_VERSION} AS models
 ARG KRITI_MODEL=gemma4
 ARG KRITI_VISION_MODEL=qwen3-vl:4b-instruct
 RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt \
@@ -21,6 +26,10 @@ RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt \
     until ollama list >/dev/null 2>&1; do sleep 1; done; \
     for m in "$KRITI_MODEL" "$KRITI_VISION_MODEL" nomic-embed-text; do ollama pull "$m" || exit 1; done; \
     chown -R 990:990 /models
+
+FROM --platform=$BUILDPLATFORM ubuntu:24.04 AS models-lite
+RUN mkdir /models && chown 990:990 /models
+FROM models${KRITI_LITE:+-lite} AS chosen-models
 
 FROM node:22-slim AS opensky
 # Reviewed at this commit (v0.9.22). Read the changes before moving it.
@@ -75,14 +84,14 @@ RUN set -e; \
     truncate -s 0 /etc/machine-id; \
     echo 'RESUME=none' > /etc/initramfs-tools/conf.d/resume; update-initramfs -u -k all
 
-FROM ubuntu:24.04 AS pack
+FROM --platform=$BUILDPLATFORM ubuntu:24.04 AS pack
 RUN apt-get update && apt-get install -y --no-install-recommends dosfstools mtools e2fsprogs fdisk
 COPY os/make-image /make-image
 ARG KERNEL_ARGS=
 # The system and models are mounted, not copied: they are 15 GB. Docker manages
 # hostname, hosts and resolv.conf itself during a build, so they're written here.
 RUN --mount=type=bind,from=rootfs,target=/rootfs,rw \
-    --mount=type=bind,from=models,source=/models,target=/rootfs/var/lib/ollama/models \
+    --mount=type=bind,from=chosen-models,source=/models,target=/rootfs/var/lib/ollama/models \
     echo kriti > /rootfs/etc/hostname \
  && printf '127.0.0.1 localhost\n127.0.1.1 kriti\n::1 localhost\n' > /rootfs/etc/hosts \
  && ln -sf ../run/systemd/resolve/stub-resolv.conf /rootfs/etc/resolv.conf \

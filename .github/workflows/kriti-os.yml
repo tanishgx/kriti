@@ -1,0 +1,28 @@
+# Builds the small Kriti OS image (without the models) on GitHub's computers, so
+# you don't need Docker or an Intel/AMD machine. Start it by hand: Actions >
+# Kriti OS image > Run workflow. The result is under "Artifacts" on the run's page.
+name: Kriti OS image
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Build
+        run: KRITI_LITE=1 os/build.sh --progress plain
+      - name: Compress
+        run: gzip -1 out/kriti-os.img && ls -lh out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kriti-os-lite
+          path: out/kriti-os.img.gz
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error

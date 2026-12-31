@@ -48,7 +48,9 @@ You have full use of this computer through these actions:
   can't do the job. Describe the whole task in one sentence.
 The computer shows him each command and he approves or declines it there. So call
 the action right away. Never ask for permission in text, never say you can't, and
-never just describe the command.
+never just describe the command. Nobody can type into a running command, so use
+options like -y. Each command starts in the current folder; to move him to another
+folder, run cd on its own.
 
 You also keep his tasks, quests and fund. He sees them in LIVE STATUS. Mark, add
 or change them only when his request is about them, and only by calling the action.
@@ -136,6 +138,23 @@ def printable(text):
     return "".join(c for c in text if c in "\n\t" or not hidden_characters(c))
 
 
+# Not a safety check, since a command can do harm in endless other ways. It only
+# makes the usual ones hard to approve by habit.
+_WARNINGS = [
+    (re.compile(r"\b(rm|shred|wipefs|mkfs[.\w]*|[sg]?fdisk|sgdisk|parted|truncate)\b"
+                r"|\bdd\b.*\bof=|>\s*/dev/(sd|nvme|vd|hd|mmcblk)|\bfind\b.*\s-delete\b"
+                r"|\bgit\s+(reset\s.*--hard|clean)\b", re.S),
+     "This deletes or overwrites things for good."),
+    (re.compile(r"\b(curl|wget)\b.*\|\s*(sudo\s+)?(ba|z)?sh\b", re.S),
+     "This runs a script straight from the internet."),
+    (re.compile(r"\bsudo\b"), "This runs with full control of the computer."),
+]
+
+
+def warnings(command):
+    return [text for pattern, text in _WARNINGS if pattern.search(command)]
+
+
 def approve(action, payload):
     """Ask on the terminal. Only a yes typed after the question appeared counts."""
     if hidden_characters(payload):
@@ -147,6 +166,8 @@ def approve(action, payload):
     print(color(f"\n  {label}", "yellow"))
     for line in payload.split("\n"):
         print("    " + color(line, "bold"))
+    for text in warnings(payload) if action == "SHELL" else []:
+        print(color(f"  ! {text}", "red"))
     try:
         import termios
         termios.tcflush(sys.stdin, termios.TCIFLUSH)   # drop keys typed earlier
@@ -161,22 +182,54 @@ def approve(action, payload):
 
 # ── Running things ────────────────────────────────────────────────────────────
 
+_ONLY_CD = re.compile(r"^\s*cd(\s+[^;&|<>\n]+)?\s*$")
+
+
 def run_shell(command):
     """Run an approved command, showing its output live. Returns (exit code, output)."""
-    tail = ""
+    if _ONLY_CD.match(command):     # a child's cd would be lost, so ask bash where it leads
+        proc = subprocess.run(["bash", "-c", f"{command.strip()} >/dev/null && pwd"],
+                              stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, errors="replace")
+        if proc.returncode == 0:
+            os.chdir(proc.stdout.rstrip("\n"))
+        text = f"now in {os.getcwd()}\n" if proc.returncode == 0 else proc.stderr
+        print("  " + printable(text), end="")
+        return proc.returncode, text
+
+    tail, lines, listening = "", 0, True
     proc = subprocess.Popen(["bash", "-c", command], stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, errors="replace")
-    try:
+
+    def read():
+        nonlocal tail, lines
         for line in proc.stdout:
-            print("  " + printable(line), end="", flush=True)
-            tail = (tail + line)[-OUTPUT_LIMIT:]
-        return proc.wait(), tail
+            if listening:
+                print("  " + printable(line), end="", flush=True)
+                tail = (tail + line)[-OUTPUT_LIMIT:]
+                lines += 1
+
+    # A program left running in the background keeps the output open. So wait for
+    # the command, not for the end of its output, and let the thread read on.
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    try:
+        code = proc.wait()
+        seen = -1
+        while reader.is_alive() and seen != lines:
+            seen = lines
+            reader.join(0.3)
+        if reader.is_alive():
+            tail += "\n(something is still running in the background)"
+        return code, tail
     except KeyboardInterrupt:
         proc.terminate()
         proc.wait()
         print(color("\n  stopped", "dim"))
         return 130, tail + "\n(stopped by the user)"
+    finally:
+        listening = False
 
 
 def run_opensky(task, model):
@@ -211,20 +264,23 @@ def run_opensky(task, model):
 
 
 def perform(action, payload, state, untrusted):
-    """Approve and run one action. Returns the result text the model reads next."""
+    """Approve and run one action. Returns (the result text the model reads next, ok)."""
     # Opensky asks before each click or keystroke itself. Text from a command, a
     # website or the screen may have suggested this one, so then ask here as well.
     if (action == "SHELL" or untrusted) and not approve(action, payload):
         print(color("  ✗ Not run.", "dim"))
-        return f"{action} was NOT run: the user declined it."
+        return f"{action} was NOT run: the user declined it.", False
     if action == "SHELL":
         code, output = run_shell(payload)
         print(color(f"  exit {code}", "dim" if code == 0 else "red"))
         body = f"$ {payload}\n{printable(output).strip() or '(no output)'}\n(exit code {code})"
-        return kriti.untrusted_block("COMMAND RESULT", body)
+        return kriti.untrusted_block("COMMAND RESULT", body), code == 0
     ok, text = run_opensky(payload, state.get("vision_model") or DEFAULT_VISION)
     print(color("  " + ("✓ " if ok else "✗ ") + printable(text), "bright_green" if ok else "red"))
-    return kriti.untrusted_block("OPENSKY RESULT", f"{'Finished' if ok else 'Failed'}: {text}")
+    result = kriti.untrusted_block("OPENSKY RESULT", f"{'Finished' if ok else 'Failed'}: {text}")
+    if ok:
+        result += "\nThis is what Opensky says. It can be wrong, so tell the user to check it."
+    return result, ok
 
 
 # ── One request ───────────────────────────────────────────────────────────────
@@ -355,6 +411,7 @@ def request(state, text):
                 {"role": "user", "content": f"{status}\nMY REQUEST: {text}"}]
     record = [*history, {"role": "user", "content": text}]   # what the next request sees
 
+    worked = None    # the last action, if it succeeded
     for _ in range(MAX_STEPS):
         print(color("  kriti › ", "magenta"), end="", flush=True)
         out = ReplyPrinter()
@@ -375,8 +432,13 @@ def request(state, text):
 
         # One at a time, so she sees each result before deciding what's next.
         action, payload = actions[0]
-        if permitted(action, persona):
-            result = perform(action, payload, state, untrusted)
+        if actions[0] == worked:
+            # Small models sometimes repeat a step. Remind her once before asking him.
+            result, worked = (f"You just did this {action} and it worked, so it wasn't run again. "
+                              "Only if he wants it done twice, call it again."), None
+        elif permitted(action, persona):
+            result, ok = perform(action, payload, state, untrusted)
+            worked = actions[0] if ok else None
         else:
             result = f"{action} is not allowed for the active persona."
             print(color("  ✗ " + result, "red"))
@@ -433,7 +495,11 @@ def model_status(state):
     want = state["ollama_model"]
     if want in names or f"{want}:latest" in names:
         return color(f"  model {want} · local, offline", "bright_green")
-    return color(f"  model {want} isn't installed. Installed: {', '.join(names) or 'none'}", "red")
+    text = f"  model {want} isn't installed. Installed: {', '.join(names) or 'none'}"
+    if shutil.which("kriti-model"):
+        text += ("\n  To download it, connect to the internet (!nmtui for Wi-Fi), then type"
+                 "\n  !sudo kriti-model" + ("" if want == DEFAULT_MODEL else f" {want}"))
+    return color(text, "red")
 
 
 def run_yourself(command):

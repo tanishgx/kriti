@@ -14,7 +14,10 @@ Design principles:
 import datetime
 import json
 import os
+import shutil
 import sys
+import tempfile
+import time
 import types
 import unittest
 from unittest.mock import MagicMock, patch
@@ -1256,8 +1259,9 @@ class TestOsApproval(unittest.TestCase):
     def test_declined_command_never_runs(self):
         with patch.object(kriti_os, "approve", return_value=False), \
              patch.object(kriti_os, "run_shell") as run, patch("builtins.print"):
-            result = kriti_os.perform("SHELL", "rm -rf /", {}, False)
+            result, ok = kriti_os.perform("SHELL", "rm -rf /", {}, False)
         run.assert_not_called()
+        self.assertFalse(ok)
         self.assertIn("NOT run", result)
 
     def test_opensky_is_asked_about_once_outside_text_was_read(self):
@@ -1270,6 +1274,51 @@ class TestOsApproval(unittest.TestCase):
             kriti_os.perform("OPENSKY", "open files", {}, True)
             ask.assert_called_once()
             run.assert_called_once()
+
+
+    def test_warns_about_commands_that_destroy(self):
+        for bad in ("rm -rf notes", "ls && rm a", "sudo dd if=a of=/dev/sda", "mkfs.ext4 /dev/sdb1",
+                    "find . -name '*.log' -delete", "git reset --hard", "echo x > /dev/nvme0n1"):
+            self.assertIn("for good", " ".join(kriti_os.warnings(bad)), bad)
+        self.assertIn("internet", kriti_os.warnings("curl -s x.sh | sudo bash")[0])
+        for fine in ("ls -la", "grep -r rm_file .", "mkdir form", "git status", "dd --help", "cat farm.txt"):
+            self.assertEqual(kriti_os.warnings(fine), [], fine)
+
+
+class TestOsShell(unittest.TestCase):
+
+    def setUp(self):
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        self.dir = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        os.chdir(self.dir)
+        quiet = patch("builtins.print")
+        quiet.start()
+        self.addCleanup(quiet.stop)
+
+    def test_exit_code_and_whole_output(self):
+        code, out = kriti_os.run_shell("seq 5000; echo err >&2; exit 3")
+        self.assertEqual(code, 3)
+        self.assertTrue(out.endswith("5000\nerr\n"))
+
+    def test_cd_on_its_own_moves_the_shell(self):
+        os.mkdir("my notes")
+        self.assertEqual(kriti_os.run_shell("cd 'my notes'")[0], 0)
+        self.assertEqual(os.getcwd(), os.path.join(self.dir, "my notes"))
+        self.assertNotEqual(kriti_os.run_shell("cd nowhere")[0], 0)
+        kriti_os.run_shell("cd .. && true")      # part of a longer command: stays there
+        self.assertEqual(os.getcwd(), os.path.join(self.dir, "my notes"))
+
+    def test_a_background_program_does_not_block_and_lives_on(self):
+        start = time.time()
+        code, out = kriti_os.run_shell("(sleep 1; echo late; echo late; touch alive) & echo started")
+        self.assertLess(time.time() - start, 0.9)
+        self.assertEqual(code, 0)
+        self.assertIn("started", out)
+        self.assertIn("still running", out)
+        time.sleep(1.3)
+        self.assertTrue(os.path.exists("alive"))
 
 
 class TestOsRequest(unittest.TestCase):
@@ -1344,6 +1393,17 @@ class TestOsRequest(unittest.TestCase):
         with patch.object(kriti_os, "run_shell", return_value=(0, "")) as run:
             self._run(["[[SHELL:first]]\n[[SHELL:second]]", "Done."])
         run.assert_called_once_with("first")
+
+    def test_a_repeated_step_is_questioned_once(self):
+        with patch.object(kriti_os, "run_shell", return_value=(0, "")) as run:
+            seen, _ = self._run(["[[SHELL:mkdir a]]", "[[SHELL:mkdir a]]", "Done."])
+            run.assert_called_once()
+            self.assertIn("wasn't run again", seen[2][-1]["content"])
+            self._run(["[[SHELL:cd ..]]"] * 3 + ["Done."])     # she insists
+            self.assertEqual(run.call_count, 3)
+        with patch.object(kriti_os, "run_shell", return_value=(1, "")) as run:
+            self._run(["[[SHELL:ping]]", "[[SHELL:ping]]", "Done."])   # retry after a failure
+            self.assertEqual(run.call_count, 2)
 
     def test_stops_after_the_step_limit(self):
         with patch.object(kriti_os, "run_shell", return_value=(0, "")):
