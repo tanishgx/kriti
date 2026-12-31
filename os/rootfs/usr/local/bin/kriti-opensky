@@ -1,0 +1,31 @@
+#!/usr/bin/env node
+// Runs Opensky's own CLI on Kriti OS's hidden display, with two differences:
+// only the local Ollama provider exists, and typing also works when the person
+// answers on the computer's own text console.
+//
+// Opensky refuses to type if the window in front could be the terminal that
+// asked for approval. It can only rule that out for SSH. A text console or a
+// serial line isn't a window at all, so it can't be the one in front either.
+// Any other terminal still goes through Opensky's own check.
+const { readFileSync } = require("node:fs");
+const root = process.env.OPENSKY_HOME || "/opt/opensky";
+const { main, providers } = require(root + "/app/headless/cli");
+const { safeToType } = require(root + "/app/headless/remote");
+
+// Major numbers from Linux's devices.txt: 4 is tty1… and ttyS…, 204 is the
+// serial ports of ARM boards, 229 is hvc (virtual machine consoles).
+function onConsole() {
+  try {
+    const stat = readFileSync("/proc/self/stat", "latin1");
+    const tty = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[4]);
+    return [4, 204, 229].includes((tty >> 8) & 0xfff);
+  } catch {
+    return false;
+  }
+}
+
+main({
+  argv: ["--provider", "ollama", ...process.argv.slice(2)],
+  providers: { ollama: providers.ollama },
+  remote: async (...args) => onConsole() || safeToType(...args),
+}).then((code) => process.stdout.write("", () => process.exit(code)));

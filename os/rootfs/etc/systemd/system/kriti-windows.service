@@ -1,0 +1,14 @@
+[Unit]
+Description=Window manager for the hidden display
+BindsTo=kriti-display.service
+After=kriti-display.service
+
+[Service]
+User=kriti
+Environment=DISPLAY=:99
+ExecStartPre=/bin/sh -c 'until xdotool getdisplaygeometry >/dev/null 2>&1; do sleep 0.2; done'
+ExecStart=/usr/bin/openbox
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

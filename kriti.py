@@ -536,7 +536,8 @@ Rules:
 - CLOSE_APP and FOCUS_WINDOW never fire in unattended automations, same as OPEN_APP and RUN_SCRIPT — only LIST_APPS, SET_VOLUME, LOCK_SCREEN and the read-only actions are safe to trigger on a schedule with nobody watching."""
 
 def call_kriti_stream(messages, host, model, on_sentence=None, print_output=True, on_token=None,
-                      stop_event=None, tool_mode="off"):
+                      stop_event=None, tool_mode="off", tools=None, to_tag=None,
+                      think=None, timeout=120):
     """Stream Kriti's response token by token.
 
     If on_sentence is provided, it's called with each complete sentence
@@ -563,6 +564,10 @@ def call_kriti_stream(messages, host, model, on_sentence=None, print_output=True
     Tool calls come back appended to the returned text as [[TAG:payload]]
     lines, so parse_kriti_actions runs them through the same gates as typed
     tags. If the model doesn't support tools, this silently retries as "off".
+
+    tools / to_tag replace the offered tool list and the call-to-tag converter
+    (kriti_os adds its own actions this way). think=False tells a reasoning
+    model to answer right away; None leaves it to the model.
     """
     url = f"{host}/api/chat"
     original_messages = messages
@@ -576,19 +581,22 @@ def call_kriti_stream(messages, host, model, on_sentence=None, print_output=True
         "stream": True,
         "messages": messages,
     }
+    if think is not None:
+        payload["think"] = think
     if tools_on:
-        payload["tools"] = kriti_tools.TOOLS
+        payload["tools"] = tools or kriti_tools.TOOLS
     SENTENCE_END = re.compile(r'(?<=[.!?\n])\s+')
     buf = ""
     full = ""
     tool_tags = []
 
-    r = requests.post(url, json=payload, stream=True, timeout=120)
+    r = requests.post(url, json=payload, stream=True, timeout=timeout)
     if tools_on and r.status_code == 400 and "tools" in r.text.lower():
         r.close()
         _NO_TOOL_MODELS.add(model)
         return call_kriti_stream(original_messages, host, model, on_sentence, print_output,
-                                 on_token, stop_event, tool_mode="off")
+                                 on_token, stop_event, tool_mode="off",
+                                 think=think, timeout=timeout)
     with r:
         r.raise_for_status()
         if stop_event is not None:
@@ -631,7 +639,7 @@ def call_kriti_stream(messages, host, model, on_sentence=None, print_output=True
                 token = chunk.get("message", {}).get("content", "")
                 for tc in chunk.get("message", {}).get("tool_calls") or []:
                     fn  = tc.get("function", {})
-                    tag = kriti_tools.tool_call_to_tag(fn.get("name"), fn.get("arguments"))
+                    tag = (to_tag or kriti_tools.tool_call_to_tag)(fn.get("name"), fn.get("arguments"))
                     if tag:
                         tool_tags.append(tag)
                 if on_token and token:
@@ -3435,9 +3443,9 @@ def _make_execute_tag_adapter():
     return _execute_tag
 
 
-def main():
-    global _live_state
-    state = load_state()
+def start_services(state):
+    """Start the background parts (scheduler, wake word, ambient screen) for `state`."""
+    global _live_state, _ambient_monitor
     _live_state = state
     configure_tts(state)
     if "wishlist" not in state:
@@ -3471,7 +3479,6 @@ def main():
         kriti_wakeword.start_listener(_on_wake_detected, output_fn=print)
 
     # Auto-start ambient screen monitor if it was enabled in a previous session
-    global _ambient_monitor
     if state.get("ambient_screen_enabled") and _PIL_AVAILABLE:
         _ambient_monitor = AmbientMonitor(
             state,
@@ -3479,45 +3486,57 @@ def main():
         )
         _ambient_monitor.start()
 
-    try:
-        while True:
-            clr()
-            header(state)
-            streak = _calc_streak(state)
-            streak_str = color(f"  {chr(128293)} {streak}-day streak", "bright_green") if streak > 0 else ""
-            menu = [streak_str, ""] if streak_str else []
-            menu += [
-                color("  [1] Missions",  "bold"),
-                color("  [2] Wishlist",  "bold"),
-                color("  [3] History",   "bold"),
-                color("  [4] Quests",    "bold"),
-                color("  [5] Pomodoro",  "bold"),
-                color("  [6] My Tasks",  "bold"),
-                color("  [7] Kriti",     "magenta"),
-                color("  [8] Settings",  "dim"),
-                color("  [q] Quit",      "dim"),
-            ]
-            print_with_avatar(menu)
-            print()
-            ch = input(color("  > ", "bright_green")).strip().lower()
 
-            if   ch == "1": screen_missions(state)
-            elif ch == "2": screen_wishlist(state)
-            elif ch == "3": screen_history(state)
-            elif ch == "4": screen_quests(state)
-            elif ch == "5": screen_pomodoro(state)
-            elif ch == "6": screen_custom_tasks(state)
-            elif ch == "7": screen_kriti(state)
-            elif ch == "8": screen_settings(state)
-            elif ch == "q": break
+def stop_services():
+    _hud_stop()   # never leave the terminal with a pinned scroll region
+    if _SCHEDULER_AVAILABLE:
+        kriti_scheduler.get_scheduler().stop()
+    if _WAKEWORD_AVAILABLE:
+        kriti_wakeword.stop_listener()
+    if _ambient_monitor:
+        _ambient_monitor.stop()
+
+
+def main_menu(state):
+    while True:
+        clr()
+        header(state)
+        streak = _calc_streak(state)
+        streak_str = color(f"  {chr(128293)} {streak}-day streak", "bright_green") if streak > 0 else ""
+        menu = [streak_str, ""] if streak_str else []
+        menu += [
+            color("  [1] Missions",  "bold"),
+            color("  [2] Wishlist",  "bold"),
+            color("  [3] History",   "bold"),
+            color("  [4] Quests",    "bold"),
+            color("  [5] Pomodoro",  "bold"),
+            color("  [6] My Tasks",  "bold"),
+            color("  [7] Kriti",     "magenta"),
+            color("  [8] Settings",  "dim"),
+            color("  [q] Quit",      "dim"),
+        ]
+        print_with_avatar(menu)
+        print()
+        ch = input(color("  > ", "bright_green")).strip().lower()
+
+        if   ch == "1": screen_missions(state)
+        elif ch == "2": screen_wishlist(state)
+        elif ch == "3": screen_history(state)
+        elif ch == "4": screen_quests(state)
+        elif ch == "5": screen_pomodoro(state)
+        elif ch == "6": screen_custom_tasks(state)
+        elif ch == "7": screen_kriti(state)
+        elif ch == "8": screen_settings(state)
+        elif ch == "q": break
+
+
+def main():
+    state = load_state()
+    try:
+        start_services(state)
+        main_menu(state)
     finally:
-        _hud_stop()   # never leave the terminal with a pinned scroll region
-        if _SCHEDULER_AVAILABLE:
-            kriti_scheduler.get_scheduler().stop()
-        if _WAKEWORD_AVAILABLE:
-            kriti_wakeword.stop_listener()
-        if _ambient_monitor:
-            _ambient_monitor.stop()
+        stop_services()
 
     clr()
     print(color("  See you tomorrow.\n", "dim"))

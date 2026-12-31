@@ -1,0 +1,10 @@
+/* Same as ../gtk-3.0/gtk.css, for GTK 4 apps such as the browser. */
+* { transition: none; animation: none; }
+button, button:hover, tab, tab:hover, row, row:hover, check:hover, radio:hover {
+  background-image: none;
+  box-shadow: none;
+  text-shadow: none;
+}
+button, button:hover { background-color: #eee; color: #111; }
+tab, tab:hover, row, row:hover { background-color: transparent; }
+button:disabled { color: #999; }

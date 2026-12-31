@@ -9,3 +9,6 @@ __pycache__/
 
 # Local tool state
 .omo/
+
+# Kriti OS image
+out/

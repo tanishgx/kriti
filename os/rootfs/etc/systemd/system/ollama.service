@@ -1,0 +1,33 @@
+[Unit]
+Description=Local AI model (Ollama)
+After=network.target
+
+[Service]
+User=ollama
+Group=ollama
+ExecStart=/usr/bin/ollama serve
+Environment=HOME=/var/lib/ollama
+Environment=OLLAMA_MODELS=/var/lib/ollama/models
+Environment=OLLAMA_HOST=127.0.0.1:11434
+Environment=OLLAMA_NO_CLOUD=1
+Environment=OLLAMA_NOPRUNE=1
+# Both models together then take about 13.5 GB, which leaves about 2 GB free on 16 GB. If
+# memory still runs out, this service goes first, never the shell.
+Environment=OLLAMA_CONTEXT_LENGTH=8192
+# Old prompts would otherwise be kept in up to 8 GB of memory per model.
+Environment=LLAMA_ARG_CACHE_RAM=0
+OOMScoreAdjust=800
+Environment=OLLAMA_KEEP_ALIVE=30m
+Restart=on-failure
+# The model is offline by force, not by promise: the kernel drops every packet
+# between this service and anything but this computer.
+IPAddressDeny=any
+IPAddressAllow=localhost
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/ollama
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,19 @@
+[Unit]
+Description=Set the Kriti OS password
+ConditionPathExists=!/var/lib/kriti-firstboot-done
+After=systemd-user-sessions.service plymouth-quit-wait.service
+Before=getty@tty1.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/kriti/firstboot
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -117,6 +117,55 @@ python3 kriti.py
 
 ---
 
+## ˗ˏˋ kriti os ´ˎ˗
+
+A bootable, text-only operating system where Kriti *is* the shell. No desktop, no cloud: the machine starts, and you tell her what to do.
+
+```
+~ › make a folder called notes and move the txt files into it
+
+  Run this command?
+    mkdir notes
+  [y/N] y
+```
+
+It's a small Ubuntu 24.04 system with the models built in, for 64-bit Intel/AMD PCs with UEFI and 16 GB of RAM.
+
+**Build it** (Docker, about 70 GB free, about 11 GB of downloads):
+```bash
+os/build.sh            # → out/kriti-os.img, about 16 GB
+```
+
+**Try it** in a virtual machine:
+```bash
+os/run-vm.sh           # needs qemu and ovmf
+```
+
+**Install it** by writing the image to a USB stick or disk of 32 GB or more. This **erases that disk**, so check the name with `lsblk` first:
+```bash
+sudo dd if=out/kriti-os.img of=/dev/sdX bs=4M conv=fsync status=progress
+```
+Turn off Secure Boot, boot from it, and choose a password. The system grows to fill the disk by itself.
+
+| type | what happens |
+|---|---|
+| anything | Kriti works it out, one step at a time |
+| `!command`, `!` | run a command yourself / open bash |
+| `/do TASK` | give a task straight to Opensky |
+| `/life` | missions, wishlist, quests, settings |
+| `/help` | the rest, including `/reboot` and `/off` |
+
+**How she does things** — with two actions that exist only here, never in the scheduler, the wake word or the normal chat:
+
+- **SHELL** runs one bash command. You see the exact command and approve it, every time.
+- **OPENSKY** uses [Opensky](https://github.com/saadkamal/opensky) for graphical apps and websites. It works on a hidden virtual screen, since there's no desktop, and asks you for a code before it clicks or types. Small vision models misread screens and can say they're done when they aren't, so check results that matter. It's slow without a graphics card: on a 4-core machine, about 40 seconds for each new screen it looks at. Shell commands take 10–15 seconds a step, so Kriti prefers them.
+
+**Offline** — `gemma4` thinks and `qwen3-vl:4b-instruct` sees, both on your processor. The kernel blocks the model service from every address except this computer (`IPAddressDeny` in `os/rootfs/etc/systemd/system/ollama.service`). The computer itself can still go online, for updates or Opensky's browser: use a cable, or `!nmtui` for Wi-Fi. To add a model later, run `!sudo kriti-model NAME`.
+
+**Not included** — voice, wake word, graphics card acceleration, and kernel updates in place (rebuild the image for a new kernel).
+
+---
+
 ## ˗ˏˋ menu ´ˎ˗
 
 ```
@@ -281,6 +330,8 @@ kriti_personas.py        # persona schema, CRUD, action-gate enforcement
 kriti_scheduler.py       # in-process automation scheduler
 kriti_websearch.py       # DuckDuckGo search, gating, citation formatting
 kriti_wakeword.py        # always-on wake-word listener (openWakeWord)
+kriti_os.py              # the Kriti OS shell: SHELL and OPENSKY actions, approvals
+os/                      # builds the bootable image (Dockerfile, services, scripts)
 ```
 
 **data dir**

@@ -24,5 +24,10 @@ def color(text, c):
         "red":          term.red,
     }
     fn = mapping.get(c, lambda x: x)
-    return fn(text) + term.normal
+    try:
+        return fn(text) + term.normal
+    except TypeError:
+        # On a Linux text console, blessed takes "dim" for a capability with
+        # parameters and refuses text. It's still the right code to print.
+        return str(fn) + text + term.normal
 

@@ -1,0 +1,17 @@
+/* The hidden display is for Opensky. Before it clicks, it checks that the target
+   still looks as it did when you approved, so nothing may change under the
+   pointer: every control looks the same with and without hover. */
+* { transition: none; animation: none; }
+button, button:hover, menuitem, menuitem:hover, menubar > menuitem:hover,
+tab, tab:hover, row, row:hover, check:hover, radio:hover {
+  background-image: none;
+  box-shadow: none;
+  text-shadow: none;
+  -gtk-icon-shadow: none;
+  border-color: #999;
+  color: #111;
+}
+button, button:hover { background-color: #eee; }
+menuitem, menuitem:hover, menubar > menuitem:hover,
+tab, tab:hover, row, row:hover { background-color: transparent; }
+button:disabled { color: #999; }

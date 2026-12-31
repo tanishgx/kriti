@@ -1,0 +1,19 @@
+#!/bin/sh
+# Download another model. The model service itself has no internet access, so
+# this starts a second, temporary Ollama that does, only for the download.
+set -eu
+[ $# = 1 ] || { echo "Usage: sudo kriti-model NAME   (for example llama3.2)"; exit 2; }
+[ "$(id -u)" = 0 ] || { echo "Run it with sudo."; exit 1; }
+unit=kriti-model-download
+systemd-run --quiet --collect --unit=$unit --uid=ollama --gid=ollama \
+  -E HOME=/var/lib/ollama -E OLLAMA_MODELS=/var/lib/ollama/models \
+  -E OLLAMA_NOPRUNE=1 -E OLLAMA_HOST=127.0.0.1:11435 /usr/bin/ollama serve
+trap 'systemctl stop $unit' EXIT INT TERM
+export OLLAMA_HOST=127.0.0.1:11435
+i=0
+until ollama list >/dev/null 2>&1; do
+  i=$((i + 1)); [ $i -lt 30 ] || { echo "Ollama didn't start."; exit 1; }
+  sleep 1
+done
+ollama pull "$1"
+echo "Done. Choose it in Kriti with /life > 8 > 1."

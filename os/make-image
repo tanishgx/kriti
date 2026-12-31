@@ -1,0 +1,41 @@
+#!/bin/bash
+# Turn /rootfs into a UEFI-bootable disk image, without mounting anything, so it
+# also works inside an unprivileged "docker build".
+set -euo pipefail
+out=$1; mkdir -p "$(dirname "$out")"
+
+kernel=$(ls -v /rootfs/boot/vmlinuz-* | tail -1)
+version=${kernel#/rootfs/boot/vmlinuz-}
+
+# Boot partition: systemd-boot plus the kernel.
+truncate -s 512M /tmp/efi
+mkfs.vfat -F 32 -n KRITI-EFI /tmp/efi >/dev/null
+mkdir -p /tmp/loader
+printf 'timeout 0\ndefault kriti.conf\neditor no\n' > /tmp/loader/loader.conf
+cat > /tmp/loader/kriti.conf <<END
+title Kriti OS
+linux /vmlinuz
+initrd /initrd.img
+options root=LABEL=kriti-root rw quiet loglevel=3 console=ttyS0 console=tty0 ${KERNEL_ARGS:-}
+END
+export MTOOLS_SKIP_CHECK=1
+mmd -i /tmp/efi ::EFI ::EFI/BOOT ::loader ::loader/entries
+mcopy -i /tmp/efi /rootfs/usr/lib/systemd/boot/efi/systemd-bootx64.efi ::EFI/BOOT/BOOTX64.EFI
+mcopy -i /tmp/efi /tmp/loader/loader.conf ::loader/loader.conf
+mcopy -i /tmp/efi /tmp/loader/kriti.conf ::loader/entries/kriti.conf
+mcopy -i /tmp/efi "$kernel" ::vmlinuz
+mcopy -i /tmp/efi "/rootfs/boot/initrd.img-$version" ::initrd.img
+
+# System partition: the files plus 2 GB free. It grows to the disk on first boot.
+rm -f /rootfs/.dockerenv
+used=$(du -sm /rootfs | cut -f1)
+root=$((used + used / 20 + 2048))
+start=$((1 + 512))
+truncate -s $((start + root + 1))M "$out"
+sfdisk -q "$out" <<END
+label: gpt
+start=1MiB, size=512MiB, type=uefi, name=KRITI-EFI
+start=${start}MiB, size=${root}MiB, type=4f68bce3-e8cd-4db1-96e7-fbcaf984b709, name=kriti-root
+END
+dd if=/tmp/efi of="$out" bs=1M seek=1 conv=notrunc,sparse status=none
+mke2fs -q -t ext4 -m 1 -L kriti-root -d /rootfs -E "offset=$((start * 1024 * 1024))" "$out" "${root}M"

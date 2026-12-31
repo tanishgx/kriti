@@ -1,0 +1,10 @@
+{
+  "apps": [
+    {"name": "mousepad"},
+    {"name": "galculator"},
+    {"name": "pcmanfm"},
+    {"name": "epiphany"}
+  ],
+  "scripts": [],
+  "dirs": ["/home/kriti"]
+}

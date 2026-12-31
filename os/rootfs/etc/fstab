@@ -1,0 +1,2 @@
+LABEL=kriti-root /    ext4 defaults,x-systemd.growfs 0 1
+LABEL=KRITI-EFI  /efi vfat umask=0077,nofail         0 2
