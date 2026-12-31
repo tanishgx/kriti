@@ -537,7 +537,7 @@ Rules:
 
 def call_kriti_stream(messages, host, model, on_sentence=None, print_output=True, on_token=None,
                       stop_event=None, tool_mode="off", tools=None, to_tag=None,
-                      think=None, timeout=120):
+                      think=None, timeout=120, temperature=None):
     """Stream Kriti's response token by token.
 
     If on_sentence is provided, it's called with each complete sentence
@@ -567,7 +567,7 @@ def call_kriti_stream(messages, host, model, on_sentence=None, print_output=True
 
     tools / to_tag replace the offered tool list and the call-to-tag converter
     (kriti_os adds its own actions this way). think=False tells a reasoning
-    model to answer right away; None leaves it to the model.
+    model to answer right away; None leaves it to the model. So does temperature=None.
     """
     url = f"{host}/api/chat"
     original_messages = messages
@@ -583,6 +583,8 @@ def call_kriti_stream(messages, host, model, on_sentence=None, print_output=True
     }
     if think is not None:
         payload["think"] = think
+    if temperature is not None:
+        payload["options"] = {"temperature": temperature}
     if tools_on:
         payload["tools"] = tools or kriti_tools.TOOLS
     SENTENCE_END = re.compile(r'(?<=[.!?\n])\s+')
@@ -596,7 +598,7 @@ def call_kriti_stream(messages, host, model, on_sentence=None, print_output=True
         _NO_TOOL_MODELS.add(model)
         return call_kriti_stream(original_messages, host, model, on_sentence, print_output,
                                  on_token, stop_event, tool_mode="off",
-                                 think=think, timeout=timeout)
+                                 think=think, timeout=timeout, temperature=temperature)
     with r:
         r.raise_for_status()
         if stop_event is not None:

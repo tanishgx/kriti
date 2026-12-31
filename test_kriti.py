@@ -49,6 +49,7 @@ for _dep in ("pyaudio", "faster_whisper", "speech_recognition", "pyttsx3",
 
 # ── Now import kriti ───────────────────────────────────────────────────────────
 import kriti  # noqa: E402  (must come after stubs)
+import kriti_reminders  # noqa: E402
 import kriti_system  # noqa: E402
 import kriti_voice   # noqa: E402
 
@@ -1043,8 +1044,9 @@ class TestToolCalling(unittest.TestCase):
         ok = self._resp(lines=[json.dumps({"message": {"content": "hi"}, "done": True}).encode()])
         with patch.object(kriti.requests, "post", side_effect=[bad, ok]) as post:
             out = kriti.call_kriti_stream([{"role": "system", "content": "S"}], "h", "m",
-                                          print_output=False, tool_mode="strict")
+                                          print_output=False, tool_mode="strict", temperature=0.2)
         self.assertEqual(out, "hi")
+        self.assertEqual(post.call_args.kwargs["json"]["options"], {"temperature": 0.2})
         self.assertNotIn("tools", post.call_args.kwargs["json"])
         self.assertEqual(post.call_args.kwargs["json"]["messages"][0]["content"], "S")
         self.assertIn("m", kriti._NO_TOOL_MODELS)
@@ -1205,6 +1207,71 @@ class TestSchedulerInterval(unittest.TestCase):
             with patch.object(module, "IntervalTrigger", create=True) as interval:
                 scheduler._register({"id": "a", "trigger": {"type": "interval", **trigger}})
             interval.assert_called_once_with(**want)
+
+
+class TestReminders(unittest.TestCase):
+
+    NOW = datetime.datetime(2027, 1, 1, 15, 30)       # a Friday
+
+    def setUp(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        where = patch.object(kriti_reminders, "FILE", os.path.join(folder, "x", "r.json"))
+        where.start()
+        self.addCleanup(where.stop)
+
+    def test_times(self):
+        for text, want in {
+            "20m": "2027-01-01 15:50", "in 20 minutes": "2027-01-01 15:50", "1 min": "2027-01-01 15:31",
+            "2h": "2027-01-01 17:30", "2 hours": "2027-01-01 17:30", "3d": "2027-01-04 15:30",
+            "18:30": "2027-01-01 18:30", "at 6pm": "2027-01-01 18:00", "6.15 PM": "2027-01-01 18:15",
+            "09:00": "2027-01-02 09:00", "12am": "2027-01-02 00:00", "today 16:00": "2027-01-01 16:00",
+            "tomorrow 9am": "2027-01-02 09:00", "tomorrow at 09:00": "2027-01-02 09:00",
+            "friday 18:30": "2027-01-01 18:30", "friday 09:00": "2027-01-08 09:00",
+            "Monday 10:00": "2027-01-04 10:00", "2027-01-31 09:00": "2027-01-31 09:00",
+            "2027-01-31T09:00": "2027-01-31 09:00",
+        }.items():
+            got = kriti_reminders.when_is(text, self.NOW)
+            self.assertIsNotNone(got, text)
+            self.assertEqual((got[0].strftime("%Y-%m-%d %H:%M"), got[1]), (want, False), text)
+        for text in ("daily 21:00", "every day at 9pm"):
+            self.assertEqual(kriti_reminders.when_is(text, self.NOW),
+                             (datetime.datetime(2027, 1, 1, 21, 0), True), text)
+
+    def test_unclear_or_past_times_are_refused(self):
+        for text in ("", "soon", "5", "0m", "25:00", "13pm", "today 09:00", "2026-12-31 09:00",
+                     "2027-02-30 09:00", "someday 10:00", "99999 days ago"):
+            self.assertIsNone(kriti_reminders.when_is(text, self.NOW), text)
+
+    def test_due_ones_are_shown_once_and_daily_ones_come_back(self):
+        kriti_reminders.add("20m", "drink water", self.NOW)
+        kriti_reminders.add("daily 16:00", "stretch", self.NOW)
+        self.assertEqual(kriti_reminders.take_due(self.NOW), [])
+        later = self.NOW + datetime.timedelta(days=3)     # the computer was off meanwhile
+        self.assertEqual([r["text"] for r in kriti_reminders.take_due(later)], ["drink water", "stretch"])
+        self.assertEqual([(r["text"], r["at"]) for r in kriti_reminders.load()],
+                         [("stretch", "2027-01-04T16:00:00")])
+        self.assertEqual(kriti_reminders.take_due(later), [])
+
+    def test_a_damaged_file_is_no_reminders(self):
+        os.makedirs(os.path.dirname(kriti_reminders.FILE))
+        for text in ("{", "[1]", '[{"text": "x"}]', '[{"text": "x", "at": "?"}]', "null"):
+            with open(kriti_reminders.FILE, "w") as f:
+                f.write(text)
+            self.assertEqual(kriti_reminders.load(), [], text)
+
+    def test_from_the_model_to_the_list_and_back(self):
+        tag = kriti_os.to_tag("REMIND", {"when": "20m", "text": "call A | B"})
+        [(action, payload)] = kriti_os.split_actions(tag)[1]
+        with patch("builtins.print"), patch.object(kriti_os, "approve", side_effect=AssertionError):
+            result, ok = kriti_os.perform(action, payload, {}, True)
+            self.assertTrue(ok)
+            self.assertEqual(kriti_reminders.load()[0]["text"], "call A | B")
+            self.assertFalse(kriti_os.perform("REMIND", "soon|x", {}, False)[1])
+            self.assertFalse(kriti_os.perform("UNREMIND", "7", {}, False)[1])
+            self.assertEqual(kriti_os.to_tag("UNREMIND", {"number": 1}), "[[UNREMIND:1]]")
+            self.assertTrue(kriti_os.perform("UNREMIND", "1", {}, False)[1])
+        self.assertEqual(kriti_reminders.load(), [])
 
 
 class TestOsActions(unittest.TestCase):
@@ -1506,6 +1573,43 @@ class TestOsRequest(unittest.TestCase):
                  patch.object(kriti.kriti_websearch, "load_config", return_value={"enabled": on}):
                 offered = kriti_os.prepare({}, "hi")[4]
             self.assertEqual("WEB_SEARCH" in {t["function"]["name"] for t in offered}, on)
+
+    def test_she_gets_the_names_around_her(self):
+        folder, before = tempfile.mkdtemp(), os.getcwd()
+        self.addCleanup(shutil.rmtree, folder)
+        self.addCleanup(os.chdir, before)
+        os.chdir(folder)
+        self.assertEqual(kriti_os.files_here(), "empty")
+        os.makedirs("photos/deep")
+        os.mkdir("none")
+        for name in ("photos/a.jpg", ".hidden", "b.txt", "bad\nname\x1b[2J"):
+            open(name, "w").close()
+        got = kriti_os.files_here()
+        self.assertIn("photos/ (a.jpg, deep/); ", got + "; ")
+        self.assertIn("none/ (empty)", got)
+        self.assertNotIn("hidden", got)
+        self.assertNotIn("\n", got)
+        self.assertNotIn("\x1b", got)
+        for i in range(100):
+            open(f"photos/{i}", "w").close()
+            open(f"{i:03}" + "x" * 200, "w").close()
+        got = kriti_os.files_here()
+        self.assertLessEqual(len(got), 2000)
+        self.assertIn("000x", got)
+        self.assertNotIn("099x", got)
+
+    def test_a_failure_or_a_bare_zero_is_looked_into(self):
+        for out, ok, want in (("0", True, "wrong file or column"), ("0.00", True, "wrong file or column"),
+                              ("10", True, "Take the next action"), ("a\n0 b", True, "Take the next action"),
+                              ("mv: cannot stat", False, "Find out why")):
+            result = f"$ x\n{out}\n(exit code {0 if ok else 1})"
+            self.assertIn(want, kriti_os.what_next("SHELL", result, ok), out)
+        self.assertIn("Take the next", kriti_os.what_next("OPENSKY", "Failed", False))
+
+    def test_a_no_ends_the_request(self):
+        seen, chat = self._run(["[[SHELL:rm -rf x]]", "[[SHELL:rm -rf x]]"], approve=False)
+        self.assertEqual(len(seen), 1)
+        self.assertIn("declined", chat[-1]["content"])
 
     def test_a_repeated_step_is_questioned_once(self):
         with patch.object(kriti_os, "run_shell", return_value=(0, "")) as run:

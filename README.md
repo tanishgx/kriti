@@ -149,22 +149,26 @@ os/run-vm.sh           # needs qemu and ovmf
 ```bash
 sudo dd if=out/kriti-os.img of=/dev/sdX bs=4M conv=fsync status=progress
 ```
-Turn off Secure Boot, boot from it, and choose a password. The system grows to fill the disk by itself.
+Turn off Secure Boot, boot from it, and choose a password and your time zone. The system grows to fill the disk by itself.
 
 | type | what happens |
 |---|---|
 | anything | Kriti works it out, one step at a time |
 | `!command`, `!` | run a command yourself / open bash |
 | `/do TASK` | give a task straight to Opensky |
+| "remind me at 6pm to…" | she tells you then, or at the next start if the computer was off. `/reminders` lists them |
+| `/update` | get the newest Kriti from GitHub; your files, settings and models stay |
 | `/life` | missions, wishlist, quests, settings |
 | `/help` | the rest, including `/reboot` and `/off` |
 
-**How she does things** — with two actions that exist only here, never in the scheduler, the wake word or the normal chat:
+**How she does things** — with two main actions that exist only here, never in the scheduler, the wake word or the normal chat:
 
 - **SHELL** runs one bash command. You see the exact command and approve it, every time. Commands that delete things, use `sudo` or run a downloaded script get a red warning, but that only catches the usual ones, so do read them. She reads and searches the web this way too, with the text browser `w3m`.
 - **OPENSKY** uses [Opensky](https://github.com/saadkamal/opensky) for graphical apps and websites. It works on a hidden virtual screen, since there's no desktop, and asks you for a code before it clicks or types. Small vision models misread screens and can say they're done when they aren't, so check results that matter. It's slow without a graphics card: on a 4-core machine, about 40 seconds for each new screen it looks at. Shell commands take 10–15 seconds a step, so Kriti prefers them. On 16 GB the two models take turns in memory, which adds about half a minute after an Opensky task.
 
 **Offline** — `gemma4` thinks and `qwen3-vl:4b-instruct` sees, both on your processor. The kernel blocks the model service from every address except this computer (`IPAddressDeny` in `os/rootfs/etc/systemd/system/ollama.service`). The computer itself can still go online, for updates or Opensky's browser: use a cable, or `!nmtui` for Wi-Fi. To add a model later, run `!sudo kriti-model NAME`.
+
+**Updates** — `/update` fetches the newest `main` and only switches to it if it starts. `!sudo kriti-update --undo` goes back one version. Ubuntu's own packages are separate: `!sudo apt update && sudo apt upgrade`.
 
 **Not included** — voice, wake word, graphics card acceleration, and kernel updates in place (rebuild the image for a new kernel).
 
@@ -335,6 +339,7 @@ kriti_scheduler.py       # in-process automation scheduler
 kriti_websearch.py       # DuckDuckGo search, gating, citation formatting
 kriti_wakeword.py        # always-on wake-word listener (openWakeWord)
 kriti_os.py              # the Kriti OS shell: SHELL and OPENSKY actions, approvals
+kriti_reminders.py       # reminders for the Kriti OS shell
 os/                      # builds the bootable image (Dockerfile, services, scripts)
 ```
 
