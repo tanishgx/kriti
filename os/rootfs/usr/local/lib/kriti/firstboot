@@ -2,8 +2,7 @@
 # Runs once, on the screen, before the first login. The image ships without any
 # password, so nobody can log in remotely or use sudo until one is set here.
 printf '\033c'
-# Twice the size on a sharp screen, as in .bash_profile.
-if [ "$(stty size | cut -d" " -f1)" -gt 80 ]; then setfont Uni2-Terminus32x16; fi
+/usr/local/lib/kriti/font
 echo
 echo "  Welcome to KRITI OS."
 echo

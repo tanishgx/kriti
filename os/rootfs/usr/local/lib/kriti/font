@@ -1,0 +1,6 @@
+#!/bin/sh
+# On a sharp screen the usual letters are tiny, so take ones twice the size. The
+# system sets its usual font when the graphics driver starts, so let that finish.
+# (fbcon=nodefer, in the kernel's options, makes that happen early in the start.)
+udevadm settle --timeout=5
+if [ "$(stty size | cut -d' ' -f1)" -gt 80 ]; then setfont Uni2-Terminus32x16; fi

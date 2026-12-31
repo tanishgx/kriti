@@ -1,7 +1,7 @@
 [Unit]
 Description=Set the Kriti OS password and time zone
 ConditionPathExists=!/var/lib/kriti-firstboot-done
-After=systemd-user-sessions.service plymouth-quit-wait.service
+After=systemd-user-sessions.service plymouth-quit-wait.service console-setup.service
 Before=getty@tty1.service
 
 [Service]

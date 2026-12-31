@@ -16,7 +16,7 @@ cat > /tmp/loader/kriti.conf <<END
 title Kriti OS
 linux /vmlinuz
 initrd /initrd.img
-options root=LABEL=kriti-root rw quiet loglevel=3 console=ttyS0 console=tty0 ${KERNEL_ARGS:-}
+options root=LABEL=kriti-root rw quiet loglevel=3 fbcon=nodefer console=ttyS0 console=tty0 ${KERNEL_ARGS:-}
 END
 export MTOOLS_SKIP_CHECK=1
 mmd -i /tmp/efi ::EFI ::EFI/BOOT ::loader ::loader/entries

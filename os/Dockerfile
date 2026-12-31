@@ -25,10 +25,10 @@ RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt \
     ollama serve >/tmp/log 2>&1 & \
     until ollama list >/dev/null 2>&1; do sleep 1; done; \
     for m in "$KRITI_MODEL" "$KRITI_VISION_MODEL" nomic-embed-text; do ollama pull "$m" || exit 1; done; \
-    chown -R 990:990 /models
+    chown -R 900:900 /models
 
 FROM --platform=$BUILDPLATFORM ubuntu:24.04 AS models-lite
-RUN mkdir /models && chown 990:990 /models
+RUN mkdir /models && chown 900:900 /models
 FROM models${KRITI_LITE:+-lite} AS chosen-models
 
 FROM node:22-slim AS opensky
@@ -58,9 +58,9 @@ COPY assets /opt/kriti/assets
 ARG KRITI_MODEL=gemma4
 ARG KRITI_VISION_MODEL=qwen3-vl:4b-instruct
 RUN set -e; \
-    chmod 755 /usr/local/bin/kriti* /usr/local/lib/kriti/firstboot; \
+    chmod 755 /usr/local/bin/kriti* /usr/local/lib/kriti/firstboot /usr/local/lib/kriti/font; \
     printf 'KRITI_MODEL=%s\nKRITI_VISION_MODEL=%s\n' "$KRITI_MODEL" "$KRITI_VISION_MODEL" >> /etc/environment; \
-    useradd --system --uid 990 --user-group --home-dir /var/lib/ollama --shell /usr/sbin/nologin ollama; \
+    useradd --system --uid 900 --user-group --home-dir /var/lib/ollama --shell /usr/sbin/nologin ollama; \
     useradd --create-home --shell /bin/bash --groups sudo,netdev kriti; \
     passwd --lock root; userdel --remove ubuntu 2>/dev/null || true; \
     mkdir -p /efi /var/lib/ollama/models; chown -R ollama:ollama /var/lib/ollama; \
