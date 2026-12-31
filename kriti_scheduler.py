@@ -413,8 +413,7 @@ class KritiScheduler:
             if ttype == "interval":
                 kwargs = {k: v for k, v in trigger_cfg.items()
                           if k in ("weeks", "days", "hours", "minutes", "seconds")}
-                kwargs.setdefault("minutes", 60)
-                trigger = IntervalTrigger(**kwargs)
+                trigger = IntervalTrigger(**(kwargs or {"minutes": 60}))
             elif ttype == "cron":
                 kwargs = {k: v for k, v in trigger_cfg.items()
                           if k in ("year", "month", "day", "week", "day_of_week",

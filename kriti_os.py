@@ -604,6 +604,7 @@ HELP = """
     /life         missions, fund, quests…       /status    machine and model status
     /new          forget this conversation      /clear     clear the screen
     /reboot       restart                       /off       shut down
+    /update       get the newest Kriti (your files and models stay)
     /exit         leave to a plain shell        Ctrl+C     stop what's happening
 """
 
@@ -678,6 +679,8 @@ def handle(line, state):
     elif word in ("/reboot", "/off"):
         kriti.save_state(state)
         run_yourself("systemctl reboot" if word == "/reboot" else "systemctl poweroff")
+    elif word == "/update":
+        run_yourself("sudo kriti-update")
     elif word in ("/exit", "exit", "/quit"):
         return False
     elif word.startswith("/") and "/" not in word[1:]:

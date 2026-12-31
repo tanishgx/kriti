@@ -1,0 +1,55 @@
+#!/bin/bash
+# Get the newest Kriti from GitHub. Your files, settings, password and models stay.
+#   sudo kriti-update             the newest version
+#   sudo kriti-update --undo      back to the one before
+#   sudo kriti-update BRANCH      another branch
+# Ubuntu itself and the kernel are updated with: sudo apt update && sudo apt upgrade
+set -euo pipefail
+[ "$(id -u)" = 0 ] || { echo "Run it with sudo: sudo kriti-update"; exit 1; }
+repo=${KRITI_REPO:-https://github.com/tanishgx/kriti.git}
+here=/opt/kriti old=/opt/kriti.old
+
+# Copy one version, which is a folder laid out like the repository, into place. Files are
+# replaced, not written over, because this very script is one of them.
+install_from() {
+  rm -rf $here.new; mkdir $here.new
+  cp -r "$1"/*.py "$1/LICENSE" "$1/assets" $here.new/
+  cp -r "$1/os" $here.new/os
+  [ ! -f "$1/VERSION" ] || cp "$1/VERSION" $here.new/
+  chmod -R a+rX $here.new
+  cp -r --remove-destination --no-preserve=ownership "$1/os/rootfs/usr" /
+  cp -r --remove-destination --no-preserve=ownership "$1/os/rootfs/etc/systemd" /etc/
+  chmod 755 /usr/local/bin/kriti* /usr/local/lib/kriti/firstboot
+  /usr/lib/x86_64-linux-gnu/glib-2.0/glib-compile-schemas /usr/share/glib-2.0/schemas
+  rm -rf $here; mv $here.new $here
+  systemctl daemon-reload
+}
+
+if [ "${1:-}" = --undo ]; then
+  [ -d $old ] || { echo "There is no older version here."; exit 1; }
+  rm -rf $old.now; mv $old $old.now
+  cp -r $here $old
+  install_from $old.now; rm -rf $old.now
+  echo "Back to $(cat $here/VERSION 2>/dev/null || echo "the version before")."
+else
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; chmod 755 "$tmp"
+  git clone --quiet --depth 1 ${1:+--branch "$1"} "$repo" "$tmp/kriti" \
+    || { echo "Couldn't get it. Are you online?"; exit 1; }
+  new=$tmp/kriti
+  git -C "$new" log -1 --format='%h, %cs: %s' > "$new/VERSION"
+  if cmp -s "$new/VERSION" $here/VERSION; then echo "Already the newest: $(cat $here/VERSION)"; exit 0; fi
+
+  missing=$(for p in $(cat "$new/os/rootfs/usr/local/lib/kriti/packages"); do
+    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'ok installed' || echo "$p"; done)
+  if [ -n "$missing" ]; then
+    apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $missing
+  fi
+  # Only take a version that at least starts, tried as the ordinary user.
+  runuser -u kriti -- sh -c "cd '$new' && PYTHONDONTWRITEBYTECODE=1 python3 -c 'import kriti_os'" \
+    || { echo "The new version doesn't start, so nothing was changed."; exit 1; }
+  rm -rf $old; cp -r $here $old
+  install_from "$new"
+  echo "Now: $(cat $here/VERSION)"
+fi
+echo "Restart to use it: /reboot, or /exit and then kriti."

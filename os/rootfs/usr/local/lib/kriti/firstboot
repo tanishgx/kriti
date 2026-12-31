@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Runs once, on the screen, before the first login. The image ships without any
 # password, so nobody can log in remotely or use sudo until one is set here.
 printf '\033c'
@@ -9,4 +9,22 @@ echo "  Choose a password for the user 'kriti'. You need it for sudo"
 echo "  and to log in on other consoles. This screen logs in by itself."
 echo
 until passwd kriti; do echo; done
+
+# Tasks, streaks and reminders go by the local day.
+echo
+echo "  Your time zone, such as Asia/Kolkata, Europe/London or America/New_York."
+while :; do
+  read -r -p "  Time zone [Asia/Kolkata]: " zone || zone=
+  zone=${zone:-Asia/Kolkata}; zone=${zone// /_}
+  # Upper and lower case don't matter.
+  match=$(cd /usr/share/zoneinfo && find . -xtype f -iwholename "./$zone" ! -path './right/*' ! -path './posix/*' | head -1)
+  if [[ -n $match && $(head -c 4 "/usr/share/zoneinfo/$match") == TZif ]]; then
+    ln -sf "/usr/share/zoneinfo/${match#./}" /etc/localtime
+    echo "${match#./}" > /etc/timezone
+    echo "  It's now $(TZ=${match#./} date '+%A, %H:%M')."
+    break
+  fi
+  echo "  I don't know that one. Try Region/City."
+done
 touch /var/lib/kriti-firstboot-done
+sleep 2

@@ -42,15 +42,8 @@ RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt \
 # The system itself.
 FROM ubuntu:24.04 AS rootfs
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      linux-image-generic-hwe-24.04 linux-firmware initramfs-tools zstd \
-      systemd systemd-sysv systemd-boot-efi systemd-resolved systemd-timesyncd dbus dbus-user-session libpam-systemd polkitd \
-      network-manager wpasupplicant wireless-regdb ca-certificates curl iproute2 iputils-ping \
-      sudo kbd console-setup locales bash-completion less nano vim-tiny git htop file unzip man-db w3m \
-      python3 python3-pip python3-blessed python3-requests python3-psutil python3-pil python3-numpy \
-      python3-apscheduler python3-pyperclip xclip \
-      xvfb openbox xdotool ffmpeg xdg-utils fonts-dejavu-core fonts-noto-color-emoji \
-      mousepad galculator pcmanfm epiphany-browser adwaita-icon-theme librsvg2-common \
+COPY os/rootfs/usr/local/lib/kriti/packages /usr/local/lib/kriti/packages
+RUN apt-get update && apt-get install -y --no-install-recommends $(cat /usr/local/lib/kriti/packages) \
  && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt \
     pip install --break-system-packages --no-cache-dir sqlite-vec ddgs
@@ -60,6 +53,7 @@ COPY --from=ollama /usr/bin/ollama /usr/bin/ollama
 COPY --from=ollama /usr/lib/ollama /usr/lib/ollama
 COPY os/rootfs/ /
 COPY *.py LICENSE /opt/kriti/
+COPY os /opt/kriti/os
 COPY assets /opt/kriti/assets
 ARG KRITI_MODEL=gemma4
 ARG KRITI_VISION_MODEL=qwen3-vl:4b-instruct

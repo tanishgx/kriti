@@ -1189,6 +1189,24 @@ class TestConsoleColor(unittest.TestCase):
             self.assertEqual(kriti_ui.color("hi", "dim"), "<dim>hi<n>")
 
 
+class TestSchedulerInterval(unittest.TestCase):
+
+    def test_interval_is_exactly_what_was_asked(self):
+        """"Every 2 hours" once ran every 3, because a default hour was added."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "real_scheduler", os.path.join(os.path.dirname(kriti.__file__), "kriti_scheduler.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        scheduler = module.KritiScheduler.__new__(module.KritiScheduler)
+        scheduler._scheduler = MagicMock()
+        for trigger, want in (({"hours": 2}, {"hours": 2}), ({"minutes": 5}, {"minutes": 5}),
+                              ({}, {"minutes": 60})):
+            with patch.object(module, "IntervalTrigger", create=True) as interval:
+                scheduler._register({"id": "a", "trigger": {"type": "interval", **trigger}})
+            interval.assert_called_once_with(**want)
+
+
 class TestOsActions(unittest.TestCase):
 
     def test_split_takes_only_whole_lines(self):
