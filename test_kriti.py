@@ -11,7 +11,9 @@ Design principles:
   - Each test class covers one logical area.
 """
 
+import contextlib
 import datetime
+import io
 import itertools
 import json
 import os
@@ -1671,7 +1673,34 @@ class TestOsRequest(unittest.TestCase):
         messages.append({"role": "user", "content": "now"})
         kriti_os.fit(messages)
         self.assertEqual((messages[0]["content"], messages[-1]["content"]), ("S", "now"))
-        self.assertTrue(messages[1]["content"].startswith("2user"))
+        self.assertTrue(messages[1]["content"].startswith("3user"))    # to 3/4, so it's rarely needed
+
+    def test_a_request_starts_with_what_was_read_ahead(self):
+        read = []
+        with patch.object(kriti_os, "run_shell", return_value=(0, "a b c")):
+            _, chat = self._run(["[[SHELL:ls]]", "Three files."])
+        def ask(state, messages, offered, **_):
+            read.append([dict(m) for m in messages])
+            return "Hi."
+
+        def live(state, text, minute=itertools.count(10)):
+            load = kriti_system.format_system_status({"cpu_pct": next(minute), "ram_pct": 5})
+            return (f"SYS\nLIVE STATUS (2027-01-01):\n- Current time: 20:{next(minute)}  |  x\n- Tasks:\n  - one\n"
+                    f"\nMACHINE STATUS:\n{load}\n\nACTIVE PERSONA: none\n", False)
+        with patch.object(kriti_os, "ask_model", side_effect=ask), patch.object(kriti, "save_state"), \
+             patch.object(kriti, "build_turn_system_prompt", side_effect=live), \
+             patch.object(kriti_os, "load_chat", return_value=chat), patch.object(kriti_os, "save_chat"), \
+             contextlib.redirect_stdout(io.StringIO()):
+            kriti_os.read_ahead({})
+            kriti_os.request({}, "and now?")
+        ahead, real = read
+        self.assertEqual(ahead[:-1], real[:-1])
+        self.assertGreater(len(ahead[-1]["content"]), 100)
+        self.assertTrue(real[-1]["content"].startswith(ahead[-1]["content"]))
+        rest = real[-1]["content"][len(ahead[-1]["content"]):]
+        self.assertIn("Current time:", rest)
+        self.assertNotIn("Current time:", ahead[-1]["content"])
+        self.assertIn("CPU", rest)
 
     def test_web_results_come_back_in_the_same_request(self):
         found = [{"title": "T", "url": "http://x.org", "snippet": "sunny"}]

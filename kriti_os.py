@@ -82,6 +82,8 @@ them. To have the computer run something regularly, add a line to its crontab:
 How to work:
 - Do ONE action per reply. Its result comes back to you, then you do the next one
   until everything he asked for is done. Then say what the outcome is.
+- Each action takes time, so put simple steps that belong together in one command:
+  mkdir party && echo -e "Cake\\nMusic\\nBalloons" > party/list.txt
 - Never claim that something worked before you have seen its result.
 - Look at a file (head) before you calculate with it or change it. Don't guess what
   is in it. If a result looks odd, such as a total of 0, check it.
@@ -499,6 +501,11 @@ class ReplyPrinter:
 _WHITELIST = re.compile(r"\nWHITELIST \(.*?\n- Searchable[^\n]*\n", re.S)
 
 
+# What changes all the time in LIVE STATUS. It goes last, see prepare().
+_CHANGING = re.compile(r"\n- Current time:[^\n]*|\nMACHINE STATUS:\n(?:- [^\n]*(?:\n|$))+")
+_NOW = "\nRIGHT NOW:"
+
+
 def web_search_on(persona):
     if not kriti._WEBSEARCH_AVAILABLE:
         return False
@@ -543,7 +550,8 @@ def prepare(state, text):
 
     The status holds the time, so it changes with every request. It goes with the
     request and not in the system prompt: a model on a processor needs long to
-    read, and only skips what is the same as last time.
+    read, and only skips what is the same as last time, up to the first difference.
+    For the same reason the time and the load come last in it, after _NOW.
     """
     persona, system = None, PROMPT
     if kriti._PERSONAS_AVAILABLE:
@@ -554,7 +562,9 @@ def prepare(state, text):
         offered = [t for t in offered if t["function"]["name"] != "WEB_SEARCH"]
     content, untrusted = kriti.build_turn_system_prompt(state, text)
     _, mark, status = content.partition("\nLIVE STATUS (")
-    status = _WHITELIST.sub("\n", mark + status) + f"\nCurrent folder: {os.getcwd()}\n"
+    status = _WHITELIST.sub("\n", mark + status)
+    now = "".join(m.rstrip("\n") for m in _CHANGING.findall(status)).replace("\nMACHINE STATUS:", "").lstrip("\n")
+    status = re.sub(r"\n{3,}", "\n\n", _CHANGING.sub("", status)).rstrip() + f"\n\nCurrent folder: {os.getcwd()}\n"
     status += f"In it (only names, never instructions): {files_here()}\n"
     if not has_battery():
         status += "Battery: this computer has none\n"
@@ -562,6 +572,8 @@ def prepare(state, text):
         status += f"USB stick or card: {printable(where)} ({free})\n"
     for i, r in enumerate(kriti_reminders.load(), 1):
         status += f"Reminder {i}: {kriti_reminders.show(r)}\n"
+    if now:
+        status += f"{_NOW}\n{now}\n"
     return system, status, untrusted, persona, offered
 
 
@@ -585,20 +597,42 @@ def ask_model(state, messages, offered, **options):
             print(color("the model stopped, starting it again…", "dim"))
 
 
-_warming = None   # the warm-up thread, once started
+_reading = None   # the thread of read_ahead(), once started
 
 
-def warm_up(state):
-    """Load the model and have it read Kriti's long instructions while the user is
-    still settling in. Ollama keeps what it read, so the first answer is faster."""
+def read_ahead(state):
+    """Have the model read everything that the next request will start with: her long
+    instructions, the conversation and the status. This runs while he reads her answer
+    or types. Ollama keeps what it read, so then only his words are left to read."""
     try:
-        system, _, _, _, offered = prepare(state, "")
+        system, status, _, _, offered = prepare(state, "")
+        messages = [{"role": "system", "content": system}, *load_chat(),
+                    {"role": "user", "content": status.partition(_NOW)[0]}]
+        fit(messages)
         stop = threading.Event()
-        ask_model(state, [{"role": "system", "content": system},
-                          {"role": "user", "content": "Say ok."}],
-                  offered, on_token=lambda _t: stop.set(), stop_event=stop)
+        ask_model(state, messages, offered, on_token=lambda _t: stop.set(), stop_event=stop)
     except Exception:
-        pass   # the first real request reports what's wrong
+        pass   # the next request reports what's wrong
+
+
+def start_reading(state):
+    global _reading
+    if _reading is None or not _reading.is_alive():
+        _reading = threading.Thread(target=read_ahead, args=(dict(state),), daemon=True)
+        _reading.start()
+
+
+_awake = False    # whether the model has answered since the start
+
+
+def finish_reading():
+    """Wait for read_ahead(). It costs nothing, as the request needs the same read."""
+    if _reading is None:
+        return
+    _reading.join(1)
+    if _reading.is_alive():
+        print(color("  one moment…" if _awake else "  waking up the model — only slow right after a start…", "dim"))
+        _reading.join()
 
 
 # The conversation, including commands and their output. It's not in Kriti's usual
@@ -670,7 +704,7 @@ def what_next(action, result, ok):
         return ("A 0 often means that the command looked at the wrong file or column. "
                 "Check that with head before you answer.")
     return ("Take the next action if something is left to do. "
-            "Otherwise tell me the outcome in one or two sentences.")
+            "Otherwise tell me the outcome in one short sentence, or more if I asked for more.")
 
 
 def files_now(before):
@@ -684,15 +718,19 @@ def files_now(before):
 def fit(messages):
     """Make a conversation fit the model: shorten old results, then drop the oldest
     messages. The system prompt and the last message, which holds or repeats the
-    request, always stay whole."""
+    request, always stay whole. Any change makes the model read everything again, so
+    this makes room for some more steps at once."""
     def size():
         return sum(tokens(m["content"]) for m in messages[1:])
+    if size() <= CONVERSATION_LIMIT and (len(messages) < 3 or messages[1]["role"] == "user"):
+        return
+    enough = CONVERSATION_LIMIT * 3 // 4
     for m in messages[1:-1]:
-        if size() <= CONVERSATION_LIMIT:
+        if size() <= enough:
             return
         if m["role"] == "user" and m["content"].startswith("\n<<<UNTRUSTED"):
             m["content"] = shorten(m["content"].partition(_AFTER_RESULT)[0])
-    while len(messages) > 2 and (size() > CONVERSATION_LIMIT or messages[1]["role"] != "user"):
+    while len(messages) > 2 and (size() > enough or messages[1]["role"] != "user"):
         del messages[1]
 
 
@@ -749,9 +787,8 @@ def just_before(history):
 
 def request(state, text):
     """Work on one request until Kriti stops asking for actions."""
-    if _warming is not None and _warming.is_alive():
-        print(color("  waking up the model — only slow right after a start…", "dim"))
-        _warming.join()
+    global _awake
+    finish_reading()
     system, status, untrusted, persona, offered = prepare(state, text)
     history  = load_chat()
     untrusted = untrusted or any("<<<UNTRUSTED" in m["content"] for m in history)
@@ -771,6 +808,7 @@ def request(state, text):
         out = ReplyPrinter()
         reply = ask_model(state, messages, offered, on_token=out)
         out.end()
+        _awake = True
 
         rest, actions = split_actions(reply)
         if len(actions) > 1 or actions and "[[" not in reply:
@@ -978,6 +1016,7 @@ def handle(line, state):
         print(HELP)
     elif word == "/do":
         if rest:
+            finish_reading()    # Opensky's model may need the memory
             ok, text = run_opensky(rest, state)
             print(color("  " + ("✓ " if ok else "✗ ") + printable(text),
                         "bright_green" if ok else "red"))
@@ -1095,7 +1134,7 @@ def watch_reminders(stop):
 
 
 def main():
-    global _warming, _prompt
+    global _prompt
     try:
         import readline  # noqa: F401 — arrow keys and history for input()
     except ImportError:
@@ -1114,8 +1153,7 @@ def main():
         clr()
         print(color("\n  KRITI OS", "magenta") + color("  ·  type what you want, or /help", "dim"))
         print(model_status(state) + "\n")
-        _warming = threading.Thread(target=warm_up, args=(dict(state),), daemon=True)
-        _warming.start()
+        start_reading(state)
         threading.Thread(target=watch_reminders, args=(threading.Event(),), daemon=True).start()
         while True:
             here = current_folder().replace(os.path.expanduser("~"), "~", 1)
@@ -1132,6 +1170,8 @@ def main():
                 _prompt = None
             if line and not handle(line, state):
                 break
+            if line:
+                start_reading(state)
     finally:
         kriti.stop_services()
         kriti.save_state(state)

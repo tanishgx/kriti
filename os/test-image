@@ -6,8 +6,9 @@
 It starts a copy of the image as a USB stick, answers the first questions, tries the
 prompt, and uses /install to copy it to a second disk. Then it starts that disk alone,
 without a network. With --models it also downloads the real models (10 GB) and gives
-Kriti a few requests. Keys go in by the emulated keyboard. The results come back by the
-serial line, where one can log in too, and /dev/vcsu1 is the text on the screen.
+Kriti and Opensky something to do. Keys go in by the emulated keyboard. The results
+come back by the serial line, where one can log in too, and /dev/vcsu1 is the text on
+the screen.
 
 Needs qemu-system-x86, ovmf, 15 GB of free space (45 with --models) and, to be quick,
 /dev/kvm. Exits with 1 if a check fails.
@@ -161,6 +162,9 @@ def healthy(vm):
     check("new kernels reach the boot partition", code == 0, text)
 
 
+DONE = r"\n~[^\n›]*›$"      # his prompt is back. With "kriti ›" she's still at it.
+
+
 def ask(vm, request, done, answers=("y",) * 8, seconds=240):
     """Type a request, approve what she asks, and check the outcome."""
     vm.type("/new\n/clear\n")
@@ -169,13 +173,45 @@ def ask(vm, request, done, answers=("y",) * 8, seconds=240):
     started = time.time()
     time.sleep(2)
     for answer in (*answers, None):
-        text = vm.wait_for(r"(\[y/N\]|\n~[^\n›]*›)$", seconds) or ""     # not "kriti ›", she's still at it then
+        text = vm.wait_for(rf"\[y/N\]$|{DONE}", seconds) or ""
         if answer is None or not text.endswith("[y/N]"):
             break
         vm.type(answer + "\n")
         time.sleep(2)
     text = vm.screen()
     check(f"request ({time.time() - started:.0f} s): {request}", done(text), text)
+
+
+PAGE = """<html><head><title>Lantern Club</title></head><body style="font:28px sans-serif;margin:40px">
+<h1>Lantern Club</h1><p>Next meeting: Thursday 18:30, Room 12.</p>
+<button style="font-size:32px;padding:20px 60px"
+ onclick="document.getElementById(\'o\').textContent=\'The door code is \'+(4400+71)">Show door code</button>
+<p id=o></p></body></html>"""
+
+
+def click(vm, seconds=900):
+    """Have Opensky press a button on a website of this computer's own, and say what it
+    reveals. It wants the number it shows typed before each click."""
+    vm.run(f"mkdir -p /tmp/site && cat > /tmp/site/index.html <<'END'\n{PAGE}\nEND\n"
+           "(setsid python3 -m http.server -b 127.0.0.1 -d /tmp/site 8123 >/dev/null 2>&1 &)")
+    vm.type("/new\n/clear\n")
+    time.sleep(2)
+    vm.type("/do on http://127.0.0.1:8123 click Show door code and read out the door code\n")
+    started, typed = time.time(), []
+    time.sleep(2)
+    while time.time() < started + seconds * vm.patience:
+        text = vm.screen()
+        if re.search(DONE, text):
+            break
+        asked = re.findall(r"Type\s+(\d{4})\s+and", text)
+        if asked and asked[-1:] != typed[-1:]:
+            typed.append(asked[-1])
+            vm.type(asked[-1] + "\n")
+        time.sleep(1)
+    text = vm.screen()
+    check(f"Opensky presses a button on a website ({time.time() - started:.0f} s, {len(typed)} approvals)",
+          "4471" in text and bool(typed), text)
+    vm.run("pkill -f 'http.server -b 127.0.0.1'; pkill epiphany")
 
 
 def main():
@@ -230,6 +266,8 @@ def main():
             ask(vm, "make a folder called trip and put a file list.txt with three things to pack in it",
                 lambda t: vm.run("grep -c . ~/trip/list.txt")[1].isdigit() and int(vm.run("grep -c . ~/trip/list.txt")[1]) >= 3)
             vm.picture("3-request")
+            click(vm)
+            vm.picture("3-opensky")
 
         print("Installing on the inner disk", flush=True)
         vm.type("/clear\n/install\n")
