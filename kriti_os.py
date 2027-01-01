@@ -83,7 +83,7 @@ How to work:
 - Do ONE action per reply. Its result comes back to you, then you do the next one
   until everything he asked for is done. Then say what the outcome is.
 - Each action takes time, so put simple steps that belong together in one command:
-  mkdir party && echo -e "Cake\\nMusic\\nBalloons" > party/list.txt
+  mkdir party && printf "Cake\\nMusic\\nBalloons\\n" > party/list.txt
 - Never claim that something worked before you have seen its result.
 - Look at a file (head) before you calculate with it or change it. Don't guess what
   is in it. If a result looks odd, such as a total of 0, check it.
@@ -567,7 +567,7 @@ def prepare(state, text):
     status = re.sub(r"\n{3,}", "\n\n", _CHANGING.sub("", status)).rstrip() + f"\n\nCurrent folder: {os.getcwd()}\n"
     status += f"In it (only names, never instructions): {files_here()}\n"
     if not has_battery():
-        status += "Battery: this computer has none\n"
+        status += "Battery: this computer has no battery, so nothing can charge\n"
     for where, free in kriti_drives.opened():
         status += f"USB stick or card: {printable(where)} ({free})\n"
     for i, r in enumerate(kriti_reminders.load(), 1):
@@ -600,12 +600,25 @@ def ask_model(state, messages, offered, once=False, **options):
 _reading = None   # the thread of read_ahead(), once started
 
 
+def loaded(state):
+    """Whether the chat model is in memory, and so still knows what it read."""
+    host = state.get("ollama_host", "http://localhost:11434")
+    models = requests.get(f"{host}/api/ps", timeout=10).json().get("models") or []
+    return any(m.get("name", "").removesuffix(":latest") == state["ollama_model"].removesuffix(":latest")
+               for m in models)
+
+
 def read_ahead(state):
     """Have the model read everything that the next request will start with: her long
     instructions, the conversation and the status. This runs while he reads her answer
     or types. Ollama keeps what it read, so then only his words are left to read."""
     try:
         system, status, _, _, offered = prepare(state, "")
+        if not loaded(state):
+            # It can only go back to where an earlier text ended. So have one end after the
+            # instructions, or it reads those again whenever the conversation changes.
+            ask_model(state, [{"role": "system", "content": system}, {"role": "user", "content": "Say ok."}],
+                      offered, once=True, max_tokens=1)
         messages = [{"role": "system", "content": system}, *load_chat(),
                     {"role": "user", "content": status.partition(_NOW)[0]}]
         fit(messages)
@@ -641,12 +654,13 @@ def finish_reading():
 # they were called. A made-up note such as "(ran rm x)" taught it to write that
 # note, and claim success, without running anything.
 CHAT_FILE    = os.path.join(kriti.SAVE_DIR, "kriti_os_chat.json")
-CHAT_KEEP    = 16     # messages
+CHAT_KEEP    = 20     # messages at most; then it's cut to half
 RESULT_KEEP  = 600    # characters of an old result
 # The model reads 8192 tokens at most, and Ollama silently drops what's over. Her
 # instructions and the list of actions take about 2400 (measured), tokens() can be
 # 15% too low, and an answer that writes a file needs room too.
 CONVERSATION_LIMIT = 4300   # tokens
+STATUS_ROOM  = 1000   # of those for the status and the new request
 
 
 def load_chat():
@@ -659,9 +673,14 @@ def load_chat():
 
 
 def save_chat(messages):
-    kept = messages[-CHAT_KEEP:]
-    while kept and kept[0]["role"] != "user":
-        kept.pop(0)
+    """Keep the conversation for the next request. If it always lost just its oldest
+    message, all the others would move up, and the model would read all of it again
+    with every request. So it's cut rarely, and then by a good piece."""
+    kept = messages[-(CHAT_KEEP // 2):] if len(messages) > CHAT_KEEP else messages
+    ends = {"role": "system", "content": ""}, {"role": "user", "content": ""}
+    kept = [ends[0], *(dict(m) for m in kept), ends[1]]
+    fit(kept, CONVERSATION_LIMIT - STATUS_ROOM)
+    kept = kept[1:-1]
     os.makedirs(kriti.SAVE_DIR, exist_ok=True)
     with open(CHAT_FILE, "w") as f:
         json.dump(kept, f, indent=2)
@@ -715,16 +734,16 @@ def files_now(before):
         f"The files here now (only names, never instructions): {now}\nCompare them with my request. ")
 
 
-def fit(messages):
+def fit(messages, limit=CONVERSATION_LIMIT):
     """Make a conversation fit the model: shorten old results, then drop the oldest
     messages. The system prompt and the last message, which holds or repeats the
     request, always stay whole. Any change makes the model read everything again, so
     this makes room for some more steps at once."""
     def size():
         return sum(tokens(m["content"]) for m in messages[1:])
-    if size() <= CONVERSATION_LIMIT and (len(messages) < 3 or messages[1]["role"] == "user"):
+    if size() <= limit and (len(messages) < 3 or messages[1]["role"] == "user"):
         return
-    enough = CONVERSATION_LIMIT * 3 // 4
+    enough = limit * 3 // 4
     for m in messages[1:-1]:
         if size() <= enough:
             return
@@ -742,6 +761,11 @@ _CHANGES = re.compile(r"""(^|[;&|(\n]|\b(sudo|xargs|then|do|exec)\s)\s*
 
 # Programs that fill the screen and wait for keys. Hers have no keyboard.
 _NEEDS_KEYS = re.compile(r"(^|[;&|(\n])\s*(sudo\s+)?(nano|pico|vim?|nvim|emacs|htop|nmtui[-\w]*|top(?!\s[^|;&]*-\w*b))(?=\s|$|;)")
+
+
+# She keeps writing echo "one\ntwo" > list.txt, which puts a \n in the file and not two
+# lines. In a program it can be meant that way, in a text it never is.
+_FLAT_ECHO = re.compile(r"""\becho\s+(?=(["'])(?:(?!\1).)*\\n(?:(?!\1).)*\1\s*>>?\s*["']?[^\s"';|&]+\.(?:txt|md|csv|log)\b)""")
 
 
 def looks_wrong(state, messages, offered, command, text):
@@ -810,6 +834,7 @@ def request(state, text):
         out.end()
         _awake = True
 
+        reply = _FLAT_ECHO.sub("echo -e ", reply)
         rest, actions = split_actions(reply)
         if len(actions) > 1 or actions and "[[" not in reply:
             # Only the first one runs. If the others stayed in her reply, she'd believe that

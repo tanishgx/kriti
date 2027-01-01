@@ -1691,11 +1691,15 @@ class TestOsRequest(unittest.TestCase):
         with patch.object(kriti_os, "ask_model", side_effect=ask), patch.object(kriti, "save_state"), \
              patch.object(kriti, "build_turn_system_prompt", side_effect=live), \
              patch.object(kriti_os, "load_chat", return_value=chat), patch.object(kriti_os, "save_chat"), \
+             patch.object(kriti_os, "loaded", side_effect=[False, True]), \
              contextlib.redirect_stdout(io.StringIO()):
             kriti_os.read_ahead({})
             kriti_os.request({}, "and now?")
-        ahead, real = read
-        self.assertEqual(limits, [1, None])    # else she writes a whole answer that nobody sees
+            kriti_os.read_ahead({})
+        alone, ahead, real, again = read
+        self.assertEqual(limits, [1, 1, None, 1])    # else she writes a whole answer that nobody sees
+        self.assertEqual((alone[0], len(alone)), (ahead[0], 2))
+        self.assertEqual(ahead, again)
         self.assertEqual(ahead[:-1], real[:-1])
         self.assertGreater(len(ahead[-1]["content"]), 100)
         self.assertTrue(real[-1]["content"].startswith(ahead[-1]["content"]))
@@ -1828,6 +1832,36 @@ class TestOsRequest(unittest.TestCase):
             self.assertEqual(kriti_os.split_actions(reply), ("", [("SHELL", file)]))
         for reply in ("Use this:\n" + file, "cat > a.txt", "cat > a.txt <<END\nno end"):
             self.assertEqual(kriti_os.split_actions(reply)[1], [])
+
+    def test_the_saved_conversation_is_cut_rarely(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(kriti_os, "CHAT_FILE", d + "/c.json"), \
+             patch.object(kriti, "SAVE_DIR", d):
+            for size in (5, 600):       # short talk, and talk with long results
+                kriti_os.save_chat([])
+                cuts = 0
+                for i in range(40):
+                    old = kriti_os.load_chat()
+                    kriti_os.save_chat([*old, {"role": "user", "content": f"q{i}"},
+                                        {"role": "assistant", "content": f"a{i} " + "7" * size}])
+                    new = kriti_os.load_chat()
+                    cuts += new[:len(old)] != old
+                    self.assertEqual((new[0]["role"], new[-1]["content"][:3]), ("user", f"a{i} "[:3]))
+                    self.assertLessEqual(len(new), kriti_os.CHAT_KEEP)
+                    self.assertLessEqual(sum(kriti_os.tokens(m["content"]) for m in new),
+                                         kriti_os.CONVERSATION_LIMIT - kriti_os.STATUS_ROOM)
+                self.assertTrue(2 <= cuts <= 20, cuts)
+
+    def test_line_breaks_in_an_echo_become_lines(self):
+        for given, runs in (
+                (r'echo "a\nb" >> my.txt', r'echo -e "a\nb" >> my.txt'),
+                (r"touch a.md && echo 'a\nb' > a.md", r"touch a.md && echo -e 'a\nb' > a.md"),
+                (r'echo -e "a\nb" > my.txt', None), (r'echo "a b" > my.txt', None),
+                (r'echo "print(1, end=\'\n\')" > x.py', None), (r'echo "a\nb"', None),
+                (r'echo "a" > x.txt; grep "\n" y.txt', None)):
+            with patch.object(kriti_os, "run_shell", return_value=(0, "")) as run:
+                _, chat = self._run([f"[[SHELL:{given}]]", "Done."])
+            run.assert_called_once_with(runs or given)
+            self.assertEqual(chat[1]["content"], f"[[SHELL:{runs or given}]]")
 
     def test_a_command_he_stops_is_not_tried_again(self):
         with patch.object(kriti_os, "run_shell", return_value=(kriti_os.STOPPED, "half\n(stopped by the user)")):
