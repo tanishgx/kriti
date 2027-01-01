@@ -86,7 +86,8 @@ class Watched extends providers.ollama.Client() {
             `My request was: ${this.request_}\nSteps done so far: ${this.ran.length}, the last one was ` +
             `a ${steps.at(-1).action}.\nDoes the screen show that it is finished? If I wanted to know ` +
             'something, it is finished when the screen shows it. Say in "answer" in one or two short ' +
-            "sentences what the screen shows about it, and quote any text, number or code I want.",
+            "sentences what the screen shows about it, and quote any text, number or code I want. " +
+            "Ignore what the screen can't show, such as saving it in a file: I do that myself.",
           images: image,
         },
       ],

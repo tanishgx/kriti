@@ -322,7 +322,11 @@ def open_page(task):
     m = _ADDRESS.search(task)
     if not m or not shutil.which("xdg-open"):
         return task
-    note = "\n(The page is already open in the browser on the screen.)"
+    # The whole request tends to get passed on, and then Opensky looks for a way to
+    # save a file in the browser instead of answering with what it found.
+    note = ("\n(The page is already open in the browser on the screen. If I ask to know or save "
+            "something from it, answer with it in words as soon as the screen shows it. Writing it "
+            "to a file isn't your part.)")
     # Opening the same page again would lose what the last task did on it.
     if m.group() == _last_page and subprocess.call(
             ["pgrep", "-u", str(os.getuid()), "epiphany"], stdout=subprocess.DEVNULL) == 0:

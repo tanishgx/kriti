@@ -47,7 +47,8 @@ COPY os/rootfs/usr/local/lib/kriti/packages /usr/local/lib/kriti/packages
 RUN sed -i '\#/usr/share/man/#d' /etc/dpkg/dpkg.cfg.d/excludes; apt-get update \
     && apt-get install -y --reinstall $(dpkg-query -W -f '${Package} ') \
     && apt-get install -y --no-install-recommends $(cat /usr/local/lib/kriti/packages) \
- && rm -rf /var/lib/apt/lists/*
+    && rm /usr/bin/man && dpkg-divert --quiet --remove --rename /usr/bin/man \
+    && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt \
     pip install --break-system-packages --no-cache-dir sqlite-vec ddgs
 COPY --from=opensky /usr/local/bin/node /usr/local/bin/node

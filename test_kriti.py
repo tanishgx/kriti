@@ -1318,6 +1318,7 @@ class TestOsActions(unittest.TestCase):
             task = kriti_os.open_page("On https://example.org/a?b=1, read the heading.")
             self.assertEqual(popen.call_args[0][0], ["xdg-open", "https://example.org/a?b=1"])
             self.assertIn("already open", task)
+            self.assertIn("isn't your part", task)
             popen.reset_mock()
             with patch("subprocess.call", return_value=0):      # still open: don't reload it
                 self.assertIn("already open", kriti_os.open_page("on https://example.org/a?b=1 go on"))
