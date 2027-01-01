@@ -153,6 +153,8 @@ On a Mac or Windows, [balenaEtcher](https://etcher.balena.io) does the same with
 
 Turn off Secure Boot, boot from it, and choose a password and your time zone. The system grows to fill the disk by itself.
 
+You can keep using it from the stick, or type `/install` to copy it, with your files and models, to the disk inside the computer. That's much faster, but it **erases that whole disk**, Windows included. It shows you the disks and what's on them, and does nothing until you've typed the disk's name and `ERASE`.
+
 | type | what happens |
 |---|---|
 | anything | Kriti works it out, one step at a time |
@@ -160,19 +162,20 @@ Turn off Secure Boot, boot from it, and choose a password and your time zone. Th
 | `/do TASK` | give a task straight to Opensky |
 | "remind me at 6pm to…" | she tells you then, or at the next start if the computer was off. `/reminders` lists them |
 | `/update` | get the newest Kriti from GitHub; your files, settings and models stay |
+| `/install` | copy this system to another disk, such as the one inside the computer |
 | `/life` | missions, wishlist, quests, settings |
 | `/help` | the rest, including `/reboot` and `/off` |
 
 **How she does things** — with two main actions that exist only here, never in the scheduler, the wake word or the normal chat:
 
-- **SHELL** runs one bash command. You see the exact command and approve it, every time. Commands that delete things, use `sudo` or run a downloaded script get a red warning, but that only catches the usual ones, so do read them. She reads and searches the web this way too, with the text browser `w3m`.
+- **SHELL** runs one bash command. You see the exact command and approve it, every time. Commands that delete things, use `sudo` or run a downloaded script get a red warning, but that only catches the usual ones, so do read them. Before she shows you a command that moves, changes or deletes files, she checks it against your request once more, and tells you if she isn't sure. She reads and searches the web this way too, with the text browser `w3m`.
 - **OPENSKY** uses [Opensky](https://github.com/saadkamal/opensky) for graphical apps and websites. It works on a hidden virtual screen, since there's no desktop, and asks you for a code before it clicks or types. Small vision models misread screens and can say they're done when they aren't, so check results that matter. It's slow without a graphics card: on a 4-core machine, about 40 seconds for each new screen it looks at. Shell commands take 10–15 seconds a step, so Kriti prefers them. On 16 GB the two models take turns in memory, which adds about half a minute after an Opensky task.
 
 **Offline** — `gemma4` thinks and `qwen3-vl:4b-instruct` sees, both on your processor. The kernel blocks the model service from every address except this computer (`IPAddressDeny` in `os/rootfs/etc/systemd/system/ollama.service`). The computer itself can still go online, for updates or Opensky's browser: use a cable, or `!nmtui` for Wi-Fi. To add a model later, run `!sudo kriti-model NAME`.
 
-**Updates** — `/update` fetches the newest `main` and only switches to it if it starts. `!sudo kriti-update --undo` goes back one version. Ubuntu's own packages are separate: `!sudo apt update && sudo apt upgrade`.
+**Updates** — `/update` fetches the newest `main` and only switches to it if it starts. `!sudo kriti-update --undo` goes back one version. Ubuntu's own packages, the kernel included, are separate: `!sudo apt update && sudo apt upgrade`. The kernel you're running is kept next to a new one: at the next start you can choose between them for 3 seconds, in case the new one doesn't work.
 
-**Not included** — voice, wake word, graphics card acceleration, and kernel updates in place (rebuild the image for a new kernel).
+**Not included** — voice, wake word, graphics card acceleration, and installing next to Windows on the same disk.
 
 ---
 

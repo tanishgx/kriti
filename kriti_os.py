@@ -57,6 +57,7 @@ You have full use of this computer through these actions:
   with the website's address if there is one, exactly as he gave it. It can't save
   files: have it tell you what it found, then write the file with SHELL.
 - REMIND shows him a message later. Use it whenever he wants to be reminded.
+Screen brightness of a laptop: brightnessctl set 50%
 The computer shows him each command and he approves or declines it there. So call
 the action right away. Never ask for permission in text, never say you can't, and
 never just describe the command. Nobody can type into a running command, so use
@@ -818,6 +819,7 @@ HELP = """
     /reboot       restart                       /off       shut down
     /reminders    what I'll remind you of       /reminders drop 2   cancel one
     /update       get the newest Kriti (your files and models stay)
+    /install      copy this system to another disk, such as the one in this computer
     /exit         leave to a plain shell        Ctrl+C     stop what's happening
 """
 
@@ -902,6 +904,8 @@ def handle(line, state):
         run_yourself("systemctl reboot" if word == "/reboot" else "systemctl poweroff")
     elif word == "/update":
         run_yourself("sudo kriti-update")
+    elif word == "/install":
+        run_yourself("sudo kriti-install")
     elif word in ("/exit", "exit", "/quit"):
         return False
     elif word.startswith("/") and "/" not in word[1:]:
@@ -927,14 +931,44 @@ def show_due_reminders():
               + color(f"  ({kriti_reminders.show(r).partition('  ')[0]})", "dim") + "\a")
 
 
+_battery_told = 100    # the level he was last warned at
+
+
+def battery_warning():
+    """What to say about the battery now, or None. Once at 15 percent and once at 5."""
+    global _battery_told
+    try:
+        import psutil
+        b = psutil.sensors_battery()
+    except Exception:
+        return None
+    if b is None or b.power_plugged or b.percent > 20:
+        _battery_told = 100
+        return None
+    for level in (5, 15):
+        if b.percent <= level:
+            if _battery_told <= level:
+                return None
+            _battery_told = level
+            return f"  ! Battery at {b.percent:.0f}%. Plug in the charger" + (
+                ", or type /off. It will switch off soon." if level == 5 else ".")
+    return None
+
+
 def watch_reminders(stop):
     """Show reminders as they come due, but only at the prompt: in the middle of an
-    editor or an answer they'd be lost. The prompt loop shows those afterwards."""
+    editor or an answer they'd be lost. The prompt loop shows those afterwards.
+    The same goes for a low battery."""
     while not stop.wait(5):
         try:
+            if _prompt is None:
+                continue
             now = kriti_reminders.dt.datetime.now().isoformat()
-            if _prompt is not None and any(r["at"] <= now for r in kriti_reminders.load()):
+            battery = battery_warning()
+            if battery or any(r["at"] <= now for r in kriti_reminders.load()):
                 print()
+                if battery:
+                    print(color(battery, "red") + "\a")
                 show_due_reminders()
                 typed = sys.modules["readline"].get_line_buffer() if "readline" in sys.modules else ""
                 print(_prompt + typed, end="", flush=True)

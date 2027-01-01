@@ -20,7 +20,7 @@ install_from() {
   cp -r --remove-destination --no-preserve=ownership "$1/os/rootfs/usr" /
   cp -r --remove-destination --no-preserve=ownership "$1/os/rootfs/etc/systemd" /etc/
   chmod 755 /usr/local/bin/kriti* /usr/local/lib/kriti/firstboot
-  [ ! -f /usr/local/lib/kriti/font ] || chmod 755 /usr/local/lib/kriti/font
+  for f in font bootfiles; do [ ! -f /usr/local/lib/kriti/$f ] || chmod 755 /usr/local/lib/kriti/$f; done
   /usr/lib/x86_64-linux-gnu/glib-2.0/glib-compile-schemas /usr/share/glib-2.0/schemas
   rm -rf $here; mv $here.new $here
   systemctl daemon-reload
@@ -55,6 +55,8 @@ else
     || { echo "The new version doesn't start, so nothing was changed."; exit 1; }
   rm -rf $old; cp -r $here $old
   install_from "$new"
+  systemd-tmpfiles --create kriti.conf
+  /usr/local/lib/kriti/bootfiles || echo "The boot partition couldn't be updated. The old kernel still starts."
   echo "Now: $(cat $here/VERSION)"
 fi
 echo "Restart to use it: /reboot, or /exit and then kriti."

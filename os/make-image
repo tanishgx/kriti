@@ -7,24 +7,26 @@ out=$1; mkdir -p "$(dirname "$out")"
 kernel=$(ls -v /rootfs/boot/vmlinuz-* | tail -1)
 version=${kernel#/rootfs/boot/vmlinuz-}
 
-# Boot partition: systemd-boot plus the kernel.
+# Boot partition: systemd-boot plus the kernel, laid out as in kriti/bootfiles, which
+# puts later kernels there.
 truncate -s 512M /tmp/efi
 mkfs.vfat -F 32 -n KRITI-EFI /tmp/efi >/dev/null
 mkdir -p /tmp/loader
-printf 'timeout 0\ndefault kriti.conf\neditor no\n' > /tmp/loader/loader.conf
+printf 'timeout 0\ndefault kriti-%s.conf\neditor no\n' "$version" > /tmp/loader/loader.conf
 cat > /tmp/loader/kriti.conf <<END
-title Kriti OS
-linux /vmlinuz
-initrd /initrd.img
+title Kriti OS ($version)
+version $version
+linux /kriti/$version/vmlinuz
+initrd /kriti/$version/initrd.img
 options root=LABEL=kriti-root rw quiet loglevel=3 fbcon=nodefer console=ttyS0 console=tty0 ${KERNEL_ARGS:-}
 END
 export MTOOLS_SKIP_CHECK=1
-mmd -i /tmp/efi ::EFI ::EFI/BOOT ::loader ::loader/entries
+mmd -i /tmp/efi ::EFI ::EFI/BOOT ::loader ::loader/entries ::kriti "::kriti/$version"
 mcopy -i /tmp/efi /rootfs/usr/lib/systemd/boot/efi/systemd-bootx64.efi ::EFI/BOOT/BOOTX64.EFI
 mcopy -i /tmp/efi /tmp/loader/loader.conf ::loader/loader.conf
-mcopy -i /tmp/efi /tmp/loader/kriti.conf ::loader/entries/kriti.conf
-mcopy -i /tmp/efi "$kernel" ::vmlinuz
-mcopy -i /tmp/efi "/rootfs/boot/initrd.img-$version" ::initrd.img
+mcopy -i /tmp/efi /tmp/loader/kriti.conf "::loader/entries/kriti-$version.conf"
+mcopy -i /tmp/efi "$kernel" "::kriti/$version/vmlinuz"
+mcopy -i /tmp/efi "/rootfs/boot/initrd.img-$version" "::kriti/$version/initrd.img"
 
 # System partition: the files plus 2 GB free. It grows to the disk on first boot.
 rm -f /rootfs/.dockerenv

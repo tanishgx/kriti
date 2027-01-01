@@ -1,0 +1,82 @@
+#!/bin/bash
+# Copy this Kriti OS, with your files, settings and models, onto another disk, such
+# as from a USB stick to the disk inside the computer. Erases that whole disk.
+#   sudo kriti-install
+set -euo pipefail
+[ "$(id -u)" = 0 ] || { echo "Run it with sudo: sudo kriti-install"; exit 1; }
+[ -t 0 ] || { echo "This needs your own answers: type it yourself, with a ! in front."; exit 1; }
+mountpoint -q /efi || { echo "The boot partition isn't there, so there's nothing to start from."; exit 1; }
+
+own=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)" | head -1)
+[ -n "$own" ] || { echo "Can't tell which disk this system runs from."; exit 1; }
+need=$(( $(df -m --output=used / | tail -1) + 4096 ))      # MB, with some room
+
+disks=()
+while read -r name type ro size; do
+  [ "$type" = disk ] && [ "$ro" = 0 ] && [ "$name" != "$own" ] && [[ $name != zram* && $name != ram* && $name != fd* ]] || continue
+  [ $((size / 1048576)) -ge $need ] || continue
+  disks+=("$name")
+done < <(lsblk -dbrno NAME,TYPE,RO,SIZE)
+if [ ${#disks[@]} = 0 ]; then
+  echo "Found no other disk with at least $((need / 1000)) GB."
+  exit 1
+fi
+
+echo
+echo "Kriti OS can be copied to:"
+for d in "${disks[@]}"; do
+  echo
+  echo "  $d   $(lsblk -dno SIZE,TRAN,MODEL "/dev/$d" | tr -s ' ')"
+  lsblk -rno NAME,SIZE,FSTYPE,LABEL "/dev/$d" | tail -n +2 | sed 's/\\x20/ /g; s/^/      on it: /'
+done
+echo
+echo "This ERASES the whole disk: every system and file on it, Windows included."
+echo "It can't be undone."
+read -r -p "To go on, type the disk's name (nothing = stop): " disk || disk=
+ok=no; for d in "${disks[@]}"; do [ "$d" != "$disk" ] || ok=yes; done
+[ $ok = yes ] || { echo "Stopped. Nothing was changed."; exit 1; }
+if lsblk -nro MOUNTPOINTS "/dev/$disk" | grep -q .; then
+  echo "$disk is in use right now. Unmount it first. Nothing was changed."; exit 1
+fi
+read -r -p "Last question. Erase $disk ($(lsblk -dno SIZE "/dev/$disk" | tr -d ' ')) and put Kriti OS on it? Type ERASE: " sure || sure=
+[ "$sure" = ERASE ] || { echo "Stopped. Nothing was changed."; exit 1; }
+
+trap 'echo "That went wrong, so $disk does not hold a working system. Your stick is unchanged."' ERR
+echo; echo "Preparing $disk…"
+wipefs -qa "/dev/$disk"
+# Named differently from the partitions of the stick, so the two are never mixed up.
+sfdisk -q --wipe always --wipe-partitions always "/dev/$disk" <<END
+label: gpt
+start=1MiB, size=512MiB, type=uefi, name=KRITI-DISK
+type=4f68bce3-e8cd-4db1-96e7-fbcaf984b709, name=kriti-disk
+END
+udevadm settle
+[[ $disk =~ [0-9]$ ]] && p=p || p=
+boot=/dev/$disk${p}1 root=/dev/$disk${p}2
+mkfs.vfat -F 32 -n KRITI-DISK "$boot" >/dev/null
+mkfs.ext4 -q -F -m 1 -L kriti-disk "$root"
+udevadm settle
+
+to=$(mktemp -d)
+trap 'umount "$to/efi" "$to" 2>/dev/null || true; rmdir "$to" 2>/dev/null || true' EXIT
+mount "$root" "$to"
+echo "Copying. This takes a few minutes…"
+# Files that vanish or change meanwhile (24) are no problem.
+rsync -aHAXx --info=progress2 --no-inc-recursive --exclude=/tmp/'*' --exclude=/var/tmp/'*' / "$to/" || [ $? = 24 ]
+mount "$boot" "$to/efi"
+cp -r /efi/. "$to/efi/"
+
+id=$(blkid -s UUID -o value "$root")
+printf 'UUID=%s /    ext4 defaults 0 1\nUUID=%s /efi vfat umask=0077,nofail 0 2\n' \
+  "$id" "$(blkid -s UUID -o value "$boot")" > "$to/etc/fstab"
+sed -i "s#root=[^ ]*#root=UUID=$id#" "$to"/efi/loader/entries/*.conf
+grep -q "root=UUID=$id" "$to"/efi/loader/entries/*.conf
+: > "$to/etc/machine-id"
+mkdir -p "$to/efi/EFI/kriti"; cp "$to/efi/EFI/BOOT/BOOTX64.EFI" "$to/efi/EFI/kriti/kriti.efi"
+echo "Finishing the writing…"; sync -f "$to/efi"; sync -f "$to"
+
+# Ask the computer to start from it first. It usually finds the disk without this too.
+efibootmgr -q --create --disk "/dev/$disk" --part 1 --label "Kriti OS" --loader '\EFI\kriti\kriti.efi' 2>/dev/null \
+  || echo "If it doesn't start from $disk by itself, choose the disk in the computer's start menu."
+echo
+echo "Done. Shut down with /off, take out the stick, and start the computer."

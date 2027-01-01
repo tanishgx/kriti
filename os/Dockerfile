@@ -62,7 +62,7 @@ COPY assets /opt/kriti/assets
 ARG KRITI_MODEL=gemma4
 ARG KRITI_VISION_MODEL=qwen3-vl:4b-instruct
 RUN set -e; \
-    chmod 755 /usr/local/bin/kriti* /usr/local/lib/kriti/firstboot /usr/local/lib/kriti/font; \
+    chmod 755 /usr/local/bin/kriti* /usr/local/lib/kriti/[!p]*; \
     printf 'KRITI_MODEL=%s\nKRITI_VISION_MODEL=%s\n' "$KRITI_MODEL" "$KRITI_VISION_MODEL" >> /etc/environment; \
     useradd --system --uid 900 --user-group --home-dir /var/lib/ollama --shell /usr/sbin/nologin ollama; \
     useradd --create-home --shell /bin/bash --groups sudo,netdev kriti; \

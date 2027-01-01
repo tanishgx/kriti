@@ -1210,6 +1210,27 @@ class TestSchedulerInterval(unittest.TestCase):
             interval.assert_called_once_with(**want)
 
 
+class TestBatteryWarning(unittest.TestCase):
+
+    def test_warns_once_at_each_level(self):
+        def at(percent, plugged=False):
+            b = types.SimpleNamespace(percent=percent, power_plugged=plugged)
+            with patch.object(sys.modules["psutil"], "sensors_battery", return_value=b, create=True):
+                return kriti_os.battery_warning()
+        kriti_os._battery_told = 100
+        self.assertIsNone(at(16))
+        self.assertIn("15%", at(15.2 - 0.2))
+        self.assertIsNone(at(14))
+        self.assertIsNone(at(16))
+        self.assertIsNone(at(15))          # wavering around the limit isn't news
+        self.assertIn("/off", at(5))
+        self.assertIsNone(at(4))
+        self.assertIsNone(at(4, True))     # charging, so the next time counts again
+        self.assertIn("4%", at(4))
+        with patch.object(sys.modules["psutil"], "sensors_battery", return_value=None, create=True):
+            self.assertIsNone(kriti_os.battery_warning())
+
+
 class TestReminders(unittest.TestCase):
 
     NOW = datetime.datetime(2027, 1, 1, 15, 30)       # a Friday

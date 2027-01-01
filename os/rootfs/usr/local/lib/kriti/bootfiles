@@ -1,0 +1,43 @@
+#!/bin/sh
+# Put the newest kernel on the boot partition and start it from now on. Runs after a
+# kernel or its initramfs was installed (see tmpfiles.d/kriti.conf). The kernel that
+# is running stays as well, and a menu at the start offers both, if the new one fails.
+set -eu
+efi=/efi
+mountpoint -q $efi || exit 0        # such as while the image is being built
+new=
+for k in $(ls -v /boot/vmlinuz-*); do
+  v=${k#/boot/vmlinuz-}
+  [ -s "/boot/initrd.img-$v" ] && [ -d "/lib/modules/$v" ] && new=$v
+done
+[ -n "$new" ] || exit 0
+now=$(uname -r)
+entry=$efi/loader/entries
+
+# The options, such as which disk to use, stay as they are.
+current=$(sed -n 's/^default *//p' $efi/loader/loader.conf)
+options=$(sed -n 's/^options *//p' "$entry/$current")
+[ -n "$options" ] || { echo "kriti: no options in $entry/$current" >&2; exit 1; }
+
+# First make room: only the running kernel and the new one are kept.
+for d in $efi/kriti/*/; do
+  v=$(basename "$d")
+  [ "$v" = "$now" ] || [ "$v" = "$new" ] || [ "$current" = "kriti-$v.conf" ] || rm -rf "$d" "$entry/kriti-$v.conf"
+done
+mkdir -p "$efi/kriti/$new"
+cp "/boot/vmlinuz-$new" "$efi/kriti/$new/vmlinuz.new"
+cp "/boot/initrd.img-$new" "$efi/kriti/$new/initrd.new"
+mv "$efi/kriti/$new/vmlinuz.new" "$efi/kriti/$new/vmlinuz"
+mv "$efi/kriti/$new/initrd.new" "$efi/kriti/$new/initrd.img"
+printf 'title Kriti OS (%s)\nversion %s\nlinux /kriti/%s/vmlinuz\ninitrd /kriti/%s/initrd.img\noptions %s\n' \
+  "$new" "$new" "$new" "$new" "$options" > "$entry/kriti-$new.conf"
+sync -f $efi
+
+# Only now switch over, so that an interruption before this changes nothing.
+[ "$now" = "$new" ] && wait=0 || wait=3
+sed "s/^default .*/default kriti-$new.conf/; s/^timeout .*/timeout $wait/" $efi/loader/loader.conf > $efi/loader/loader.new
+mv $efi/loader/loader.new $efi/loader/loader.conf
+sync -f $efi
+# Images before 2027-01-02 had one kernel, at the top.
+[ "$now" != "$new" ] || rm -f $efi/vmlinuz $efi/initrd.img $entry/kriti.conf
+[ "$current" = "kriti-$new.conf" ] || echo "kriti: starts with kernel $new from now on"
