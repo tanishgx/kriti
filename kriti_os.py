@@ -40,6 +40,7 @@ DEFAULT_VISION = os.environ.get("KRITI_VISION_MODEL", "qwen3-vl:4b-instruct")
 OPENSKY_BIN    = os.environ.get("KRITI_OPENSKY", "kriti-opensky")
 
 MAX_STEPS    = 8      # model turns per request before handing control back
+SCREEN_OFF   = 15     # minutes without a key until the screen goes dark
 PAGE_WAIT    = 8      # seconds a website gets to appear before Opensky looks
 OUTPUT_LIMIT = 2500   # characters of a command's output the model gets to see
 
@@ -1035,6 +1036,7 @@ def handle(line, state):
     return True
 
 
+_WAKE = "\033[13]"    # lights a dark text console again, where only a key would otherwise
 _prompt = None    # the prompt on the screen while waiting for the user, else None
 
 
@@ -1080,7 +1082,7 @@ def watch_reminders(stop):
             battery = battery_warning()
             drives = kriti_drives.open_new()
             if battery or drives or any(r["at"] <= now for r in kriti_reminders.load()):
-                print()
+                print(_WAKE if os.environ.get("TERM") == "linux" else "")
                 if battery:
                     print(color(battery, "red") + "\a")
                 for line in drives:
@@ -1100,6 +1102,7 @@ def main():
         pass
     if os.environ.get("TERM") == "linux":
         sys.stdout = ConsoleOutput(sys.stdout)
+        print(f"\033[9;{SCREEN_OFF}]", end="")
         kriti._AVATAR_AVAILABLE = False   # 16 colours turn her portrait into noise
     state = kriti.load_state()
     state.setdefault("ollama_model", DEFAULT_MODEL)
