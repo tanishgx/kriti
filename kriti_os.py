@@ -326,6 +326,16 @@ def small_memory():
         return False
 
 
+def load(state, model):
+    """Load a model now, so that it doesn't count as the model being slow to answer."""
+    print(color("  opensky · waking up its model…", "dim"))
+    try:
+        requests.post(f"{state.get('ollama_host', 'http://localhost:11434')}/api/generate",
+                      json={"model": model}, timeout=600)
+    except requests.RequestException:
+        pass    # Opensky will say what's wrong
+
+
 def unload(state, model):
     """Have Ollama free a model's memory. It loads again by itself when needed."""
     try:
@@ -379,6 +389,7 @@ def run_opensky(task, state):
     swap = small_memory() and model != chat
     if swap:
         unload(state, chat)
+    load(state, model)
     proc = subprocess.Popen([OPENSKY_BIN, "--model", model, "--json", "--", task],
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
     try:
@@ -533,15 +544,20 @@ def files_here(most=40, inside=8):
             return [], False
         return found[:limit], len(found) > limit
 
+    def show(name):
+        # Names with spaces as they must be in a command, since she copies what she sees.
+        name = printable(name)[:60]
+        return name if " " not in name else f'"{name}"' if "'" in name else f"'{name}'"
+
     shown = []
     here, more = names(".", most)
     for name, is_folder in here:
         if is_folder:
             sub, more_sub = names(name, inside)
-            sub = [printable(n)[:60] + "/" * d for n, d in sub] + ["…"] * more_sub
-            shown.append(f"{printable(name)[:60]}/ ({', '.join(sub) or 'empty'})")
+            sub = [show(n) + "/" * d for n, d in sub] + ["…"] * more_sub
+            shown.append(f"{show(name)}/ ({', '.join(sub) or 'empty'})")
         else:
-            shown.append(printable(name)[:60])
+            shown.append(show(name))
     return " ".join("; ".join(shown + ["…"] * more).split())[:2000] or "empty"
 
 
@@ -713,8 +729,8 @@ _ONLY_ZERO = re.compile(r"\n0(\.0+)?\n\(exit code 0\)")
 def what_next(action, result, ok):
     """What she's asked after a step. A failure or a bare 0 usually means that she
     guessed a name or a column, and small models report it as the answer."""
-    if action == "SHELL" and _NO_PAGE.search(result):
-        return ("The page didn't load, so the computer is probably offline. Don't try others. "
+    if action == "SHELL" and _NO_PAGE.search(result) or action == "WEB_SEARCH" and not ok:
+        return ("The web didn't answer, so the computer is probably offline. Don't try others. "
                 "Answer from what you know yourself, and say that you couldn't look it up.")
     if action == "SHELL" and not ok:
         return ("It failed. Find out why, for example with ls or head, and try a corrected "
@@ -768,6 +784,32 @@ _NEEDS_KEYS = re.compile(r"(^|[;&|(\n])\s*(sudo\s+)?(nano|pico|vim?|nvim|emacs|h
 _FLAT_ECHO = re.compile(r"""\becho\s+(?=(["'])(?:(?!\1).)*\\n(?:(?!\1).)*\1\s*>>?\s*["']?[^\s"';|&]+\.(?:txt|md|csv|log)\b)""")
 
 
+def quote_names(command):
+    """Put quotes around the names with spaces that are in this folder, where she forgot
+    them: "rm -rf summer trip" would delete summer and trip. He sees the result."""
+    if "\n" in command:
+        return command
+    def listed(folder):
+        try:
+            return [os.path.normpath(os.path.join(folder, n)) for n in os.listdir(folder)[:2000]]
+        except OSError:     # a file, or not his to read
+            return []
+    names = listed(".")
+    names += [n for folder in names[:200] for n in listed(folder)]
+    for name in sorted((n for n in names if " " in n and not hidden_characters(n)), key=len, reverse=True):
+        pattern = re.compile(rf"(?<![^\s=])(\./)?{re.escape(name)}(?=$|[\s/;|&)])")
+        at = 0
+        while m := pattern.search(command, at):
+            at = m.end()
+            # Inside quotes already? Then the part before it has an open one.
+            before = re.sub(r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"", "", command[:m.start()])
+            if "'" not in before and '"' not in before:
+                quoted = shlex.quote(m.group())
+                command = command[:m.start()] + quoted + command[m.end():]
+                at = m.start() + len(quoted)
+    return command
+
+
 def looks_wrong(state, messages, offered, command, text):
     """Have her check a command before he sees it. Small models now and then pick the
     wrong file, but notice it when asked: in a trial, 12 of 15 wrong commands were
@@ -785,12 +827,15 @@ def looks_wrong(state, messages, offered, command, text):
 _SEARCH = re.compile(r"duckduckgo\.com|google\.[a-z.]+/search|bing\.com/search|\bddgs\b")
 
 
-def needs_the_web(state, messages, offered, command, text):
+_WEB_SEARCH = re.compile(r"^\s*(\[\[WEB_SEARCH:.+\]\])\s*$", re.M)
+
+
+def needs_the_web(state, messages, offered, action, text):
     """Ask her whether a search is worth it. Without this, 10 of 15 questions such as
     "who wrote Hamlet" became web searches, which offline end without an answer. Asked
     like this, she told 13 of 13 apart."""
     answer = ask_model(state, messages + [
-        {"role": "assistant", "content": f"[[SHELL:{command}]]"},
+        {"role": "assistant", "content": action},
         {"role": "user", "content":
          f"Before that runs: My request was: {text}\nDoes the answer change from week to week, such as "
          "news, weather, prices or results, or did I ask you to search the web? Answer with one word, "
@@ -824,6 +869,7 @@ def request(state, text):
     worked, ok = None, True    # the last action, if it succeeded
     doubted = False            # whether she's having a second go at this step
     silent = False             # whether her last reply had nothing to show or run
+    gave_up = False            # whether a web search has failed
     searched = False           # whether she was asked if a search is needed
     before = files_here()
     for _ in range(MAX_STEPS):
@@ -836,10 +882,28 @@ def request(state, text):
 
         reply = _FLAT_ECHO.sub("echo -e ", reply)
         rest, actions = split_actions(reply)
+        if actions and actions[0][0] == "SHELL":
+            quoted = quote_names(actions[0][1])
+            reply = reply.replace(actions[0][1], quoted, 1)
+            actions[0] = ("SHELL", quoted)
         if len(actions) > 1 or actions and "[[" not in reply:
             # Only the first one runs. If the others stayed in her reply, she'd believe that
             # they ran as well. Also keeps the right form, as she copies what she sees.
             reply = f"{rest.strip()}\n[[{actions[0][0]}:{actions[0][1]}]]".strip()
+        web = _WEB_SEARCH.search(rest) if not actions else None
+        search = web.group(1) if web else f"[[SHELL:{actions[0][1]}]]" if (
+            actions and actions[0][0] == "SHELL" and _SEARCH.search(actions[0][1])) else None
+        if search and not searched and permitted("WEB_SEARCH" if web else "SHELL", persona):
+            searched = True
+            if not needs_the_web(state, messages, offered, search, text):
+                print("\r\033[K", end="")
+                messages += [
+                    {"role": "assistant", "content": reply.strip()},
+                    {"role": "user", "content":
+                     "It was NOT run: you know this without the web. Answer from memory, without an "
+                     f"action. My request was: {text}"}]
+                fit(messages)
+                continue
         _, notes, pending = kriti.parse_kriti_actions(
             rest, state, confirm=kriti._confirm_action if untrusted else None)
         for note in notes:
@@ -863,8 +927,10 @@ def request(state, text):
             fit(messages)
             continue
         silent = False
-        if not actions and not found:
+        nothing = bool(web and not found)      # the search failed, most likely offline
+        if not actions and not found and (not nothing or gave_up):
             break
+        gave_up = nothing
 
         # One at a time, so she sees each result before deciding what's next.
         action, payload = actions[0] if actions else ("WEB_SEARCH", "")
@@ -880,18 +946,6 @@ def request(state, text):
                  f"My request was: {text}"}]
             fit(messages)
             continue
-        if action == "SHELL" and not searched and _SEARCH.search(payload) and permitted(action, persona):
-            searched = True
-            if not needs_the_web(state, messages, offered, payload, text):
-                record.pop()
-                print("\r\033[K", end="")
-                messages += [
-                    {"role": "assistant", "content": reply.strip()},
-                    {"role": "user", "content":
-                     "It was NOT run: you know this without the web. Answer from memory, without an "
-                     f"action. My request was: {text}"}]
-                fit(messages)
-                continue
         if (action == "SHELL" and actions[0] != worked and _CHANGES.search(payload)
                 and permitted(action, persona)):
             print(color("  checking it…", "dim"), end="", flush=True)
@@ -911,7 +965,10 @@ def request(state, text):
             if wrong:
                 print(color("  Kriti isn't sure about this one. Read it carefully:", "yellow"))
         doubted = False
-        if found:
+        if nothing:
+            result, ok = "WEB_SEARCH brought nothing.", False
+        elif found:
+            ok = True
             result = kriti.untrusted_block("WEB SEARCH RESULTS",
                                            kriti.kriti_websearch.format_web_results(found))
         elif actions[0] == worked:
@@ -924,7 +981,7 @@ def request(state, text):
         else:
             result = f"{action} is not allowed for the active persona."
             print(color("  ✗ " + result, "red"))
-        untrusted = True
+        untrusted = untrusted or not nothing
         record.append({"role": "user", "content": shorten(result)})
         save_chat(record)   # so nothing is lost if the next step is interrupted
         if ok is None:      # he said no, and small models would just ask again

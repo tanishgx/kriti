@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Runs Opensky's own CLI on Kriti OS's hidden display, with four differences:
+// Runs Opensky's own CLI on Kriti OS's hidden display, with five differences:
 // only the local Ollama provider exists, typing also works when the person
 // answers on the computer's own text console, the pointer goes to a click's
-// target before the approval instead of after it, and it doesn't click the same
-// thing over and over.
+// target before the approval instead of after it, it doesn't click the same
+// thing over and over, and the model may take longer to answer.
 //
 // Opensky refuses to type if the window in front could be the terminal that
 // asked for approval. It can only rule that out for SSH. A text console or a
@@ -13,6 +13,11 @@ const { execFileSync } = require("node:child_process");
 const { readFileSync } = require("node:fs");
 const { setTimeout: sleep } = require("node:timers/promises");
 const root = process.env.OPENSKY_HOME || "/opt/opensky";
+
+// Opensky gives its model two minutes for an answer. On a slow processor the first
+// look at the screen can take longer. Node itself gives up after five.
+const { timeout } = AbortSignal;
+AbortSignal.timeout = (ms) => timeout.call(AbortSignal, ms === 120000 ? 290000 : ms);
 
 // Opensky refuses to click if the target looks different from when it asked.
 // Buttons light up under the pointer, so on most websites its own move there

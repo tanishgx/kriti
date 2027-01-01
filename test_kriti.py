@@ -1713,10 +1713,26 @@ class TestOsRequest(unittest.TestCase):
         with patch.object(kriti.kriti_websearch, "load_config", return_value={"enabled": True}), \
              patch.object(kriti.kriti_websearch, "web_search", return_value=found), \
              patch.object(kriti.kriti_websearch, "format_web_results", side_effect=str):
-            seen, _ = self._run(["[[WEB_SEARCH:weather]]", "It's sunny."])
-        self.assertEqual(len(seen), 2)
-        self.assertIn("sunny", seen[1][-1]["content"])
-        self.assertIn("<<<UNTRUSTED WEB SEARCH", seen[1][-1]["content"])
+            seen, _ = self._run(["[[WEB_SEARCH:weather]]", "yes", "It's sunny."])
+        self.assertEqual(len(seen), 3)
+        self.assertIn("sunny", seen[2][-1]["content"])
+        self.assertIn("<<<UNTRUSTED WEB SEARCH", seen[2][-1]["content"])
+
+    def test_she_answers_without_the_web_if_it_fails_or_is_not_needed(self):
+        def run(replies, **search):
+            with patch.object(kriti.kriti_websearch, "load_config", return_value={"enabled": True}), \
+                 patch.object(kriti.kriti_websearch, "web_search", **search) as web:
+                return self._run(replies), web
+        (seen, chat), web = run(["I'll look.\n[[WEB_SEARCH:who wrote Hamlet]]", "No", "Shakespeare."])
+        web.assert_not_called()
+        self.assertIn("who wrote Hamlet", seen[1][-2]["content"])
+        self.assertIn("from memory", seen[2][-1]["content"])
+        self.assertEqual(len(chat), 2)
+        (seen, chat), web = run(["[[WEB_SEARCH:weather]]", "yes", "I couldn't look it up."], side_effect=OSError("offline"))
+        self.assertIn("Answer from what you know", seen[2][-1]["content"])
+        self.assertEqual(chat[-1]["content"], "I couldn't look it up.")
+        (seen, _), web = run(["[[WEB_SEARCH:weather]]", "yes"] + ["[[WEB_SEARCH:weather]]"] * 8, return_value=[])
+        self.assertEqual(web.call_count, 2)
 
     def test_web_search_is_offered_only_when_it_is_on(self):
         for on in (True, False):
@@ -1732,6 +1748,12 @@ class TestOsRequest(unittest.TestCase):
         self.addCleanup(os.chdir, before)
         os.chdir(folder)
         self.assertEqual(kriti_os.files_here(), "empty")
+        os.makedirs("my trip")
+        for name in ("my trip/day one.jpg", "Asha's list.txt"):
+            open(name, "w").close()
+        self.assertEqual(kriti_os.files_here(), """"Asha's list.txt"; 'my trip'/ ('day one.jpg')""")
+        shutil.rmtree("my trip")
+        os.remove("Asha's list.txt")
         os.makedirs("photos/deep")
         os.mkdir("none")
         for name in ("photos/a.jpg", ".hidden", "b.txt", "bad\nname\x1b[2J"):
@@ -1850,6 +1872,34 @@ class TestOsRequest(unittest.TestCase):
                     self.assertLessEqual(sum(kriti_os.tokens(m["content"]) for m in new),
                                          kriti_os.CONVERSATION_LIMIT - kriti_os.STATUS_ROOM)
                 self.assertTrue(2 <= cuts <= 20, cuts)
+
+    def test_names_with_spaces_get_their_quotes(self):
+        folder, before = tempfile.mkdtemp(), os.getcwd()
+        self.addCleanup(shutil.rmtree, folder)
+        self.addCleanup(os.chdir, before)
+        os.chdir(folder)
+        for d in ("summer trip", "summer", "photos"):
+            os.makedirs(d)
+        for f in ("my file.txt", "my file.txt.bak 2", "photos/day one.jpg", "Asha's list.txt", "a b"):
+            open(f, "w").close()
+        for given, runs in (
+                ("rm -rf summer trip", "rm -rf 'summer trip'"),
+                ("rm -rf summer", None), ("rm -rf 'summer trip'", None), ('rm -rf "summer trip"', None),
+                ("cp 'my file.txt' summer trip/", "cp 'my file.txt' 'summer trip'/"),
+                ("mv my file.txt summer trip && ls summer trip", "mv 'my file.txt' 'summer trip' && ls 'summer trip'"),
+                ("rm my file.txt.bak 2", "rm 'my file.txt.bak 2'"),
+                ("cp photos/day one.jpg ./my file.txt", "cp 'photos/day one.jpg' './my file.txt'"),
+                ("cat Asha's list.txt", """cat 'Asha'"'"'s list.txt'"""),
+                ('echo "I like summer trip a lot" > x', None), ("rm summer\\ trip", None),
+                ("echo \"it's\"; rm my file.txt", "echo \"it's\"; rm 'my file.txt'"),
+                ("ls xa b", None), ("cat > n <<'END'\nsummer trip\nEND", None)):
+            self.assertEqual(kriti_os.quote_names(given), runs or given)
+        with patch.object(kriti_os.os, "listdir", side_effect=PermissionError):
+            self.assertEqual(kriti_os.quote_names("ls summer trip"), "ls summer trip")
+        with patch.object(kriti_os, "run_shell", return_value=(0, "")) as run:
+            _, chat = self._run(["Ok.\n[[SHELL:rm -rf summer trip]]", "Done."])
+        run.assert_called_once_with("rm -rf 'summer trip'")
+        self.assertIn("[[SHELL:rm -rf 'summer trip']]", chat[1]["content"])
 
     def test_line_breaks_in_an_echo_become_lines(self):
         for given, runs in (
