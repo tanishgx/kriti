@@ -43,7 +43,10 @@ RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt \
 FROM ubuntu:24.04 AS rootfs
 ENV DEBIAN_FRONTEND=noninteractive
 COPY os/rootfs/usr/local/lib/kriti/packages /usr/local/lib/kriti/packages
-RUN apt-get update && apt-get install -y --no-install-recommends $(cat /usr/local/lib/kriti/packages) \
+# The base image leaves out the manual pages. Allow them, and get those of its own packages.
+RUN sed -i '\#/usr/share/man/#d' /etc/dpkg/dpkg.cfg.d/excludes; apt-get update \
+    && apt-get install -y --reinstall $(dpkg-query -W -f '${Package} ') \
+    && apt-get install -y --no-install-recommends $(cat /usr/local/lib/kriti/packages) \
  && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt \
     pip install --break-system-packages --no-cache-dir sqlite-vec ddgs
@@ -70,6 +73,8 @@ RUN set -e; \
     sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen; locale-gen; echo LANG=en_US.UTF-8 > /etc/default/locale; \
     printf 'CHARMAP="UTF-8"\nCODESET="Uni2"\nFONTFACE="Terminus"\nFONTSIZE="16"\n' > /etc/default/console-setup; \
     printf 'network:\n  version: 2\n  renderer: NetworkManager\n' > /etc/netplan/01-kriti.yaml; chmod 600 /etc/netplan/01-kriti.yaml; \
+    : "settings for containers: no service starts after its installation, no syncing to disk"; \
+    rm -f /usr/sbin/policy-rc.d /etc/dpkg/dpkg.cfg.d/docker-* /etc/apt/apt.conf.d/docker-*; \
     touch /etc/NetworkManager/conf.d/10-globally-managed-devices.conf; \
     sed -i 's/^NAME=.*/NAME="Kriti OS"/; s/^PRETTY_NAME=.*/PRETTY_NAME="Kriti OS (Ubuntu 24.04 base)"/' /usr/lib/os-release; \
     systemctl set-default multi-user.target; \

@@ -29,3 +29,18 @@ while :; do
 done
 touch /var/lib/kriti-firstboot-done
 sleep 2
+
+# The small image comes without the models.
+. /etc/environment
+name=${KRITI_MODEL%%:*}
+if ! ls /var/lib/ollama/models/manifests/*/*/"$name"/* >/dev/null 2>&1; then
+  trap : INT    # Ctrl+C stops the download, not this script
+  echo
+  echo "  Kriti needs her models once: a download of about 10 GB. After that"
+  echo "  she works offline."
+  read -r -p "  Download them now? [Y/n]: " answer || answer=n
+  case $answer in
+    [Nn]*) ;;
+    *) echo; kriti-model || { echo; read -r -p "  Press Enter to go on. " answer; } ;;
+  esac
+fi

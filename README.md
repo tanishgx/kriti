@@ -133,7 +133,7 @@ It's a small Ubuntu 24.04 system with the models built in, for 64-bit Intel/AMD 
 
 **Get the image** in one of two ways:
 
-- **Let GitHub build it**, the easy way from a Mac or Windows. In your copy of this repository open *Actions → Kriti OS image → Run workflow*. When it's done, download `kriti-os-lite` from the run's page and unzip it twice (`.zip`, then `.gz`). This small image has no models inside: on first start, go online (`!nmtui` for Wi-Fi) and type `!sudo kriti-model`, once. That downloads about 10 GB.
+- **Let GitHub build it**, the easy way from a Mac or Windows. In your copy of this repository open *Actions → Kriti OS image → Run workflow*. When it's done, download `kriti-os-lite` from the run's page and unzip it twice (`.zip`, then `.gz`). This small image has no models inside: the first start offers to connect to Wi-Fi and download them, about 10 GB. If you skip that, type `!sudo kriti-model` later.
 - **Build it yourself** with Docker, models included. It needs about 70 GB free (in Docker Desktop, raise the disk limit) and 11 GB of downloads:
 ```bash
 os/build.sh                  # → out/kriti-os.img, about 16 GB
@@ -149,6 +149,8 @@ os/run-vm.sh           # needs qemu and ovmf
 ```bash
 sudo dd if=out/kriti-os.img of=/dev/sdX bs=4M conv=fsync status=progress
 ```
+On a Mac or Windows, [balenaEtcher](https://etcher.balena.io) does the same with a few clicks.
+
 Turn off Secure Boot, boot from it, and choose a password and your time zone. The system grows to fill the disk by itself.
 
 | type | what happens |

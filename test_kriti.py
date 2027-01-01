@@ -1605,6 +1605,19 @@ class TestOsRequest(unittest.TestCase):
             result = f"$ x\n{out}\n(exit code {0 if ok else 1})"
             self.assertIn(want, kriti_os.what_next("SHELL", result, ok), out)
         self.assertIn("Take the next", kriti_os.what_next("OPENSKY", "Failed", False))
+        self.assertIn("couldn't look it up", kriti_os.what_next(
+            "SHELL", "$ w3m -dump x\nw3m: Can't load x.\n(exit code 0)", True))
+
+    def test_the_last_exchange_stands_next_to_the_request(self):
+        history = [{"role": "user", "content": "biggest file?"},
+                   {"role": "assistant", "content": "[[SHELL:ls]]"},
+                   {"role": "user", "content": "\n<<<UNTRUSTED COMMAND RESULT>>>"},
+                   {"role": "assistant", "content": "It is\nbig.log." + "x" * 999}]
+        got = kriti_os.just_before(history)
+        self.assertIn('I said "biggest file?" and you said "It is big.log.', got)
+        self.assertLess(len(got), 700)
+        self.assertEqual(kriti_os.just_before([]), "")
+        self.assertEqual(kriti_os.just_before(history[:3]), "")
 
     def test_a_no_ends_the_request(self):
         seen, chat = self._run(["[[SHELL:rm -rf x]]", "[[SHELL:rm -rf x]]"], approve=False)

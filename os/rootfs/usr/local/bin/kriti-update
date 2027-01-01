@@ -40,6 +40,10 @@ else
   git -C "$new" log -1 --format='%h, %cs: %s' > "$new/VERSION"
   if cmp -s "$new/VERSION" $here/VERSION; then echo "Already the newest: $(cat $here/VERSION)"; exit 0; fi
 
+  # Left over from the container this system was built in (images before 2027-01-02):
+  # with these, a service didn't start after its installation.
+  rm -f /usr/sbin/policy-rc.d /etc/dpkg/dpkg.cfg.d/docker-* /etc/apt/apt.conf.d/docker-*
+
   missing=$(for p in $(cat "$new/os/rootfs/usr/local/lib/kriti/packages"); do
     dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'ok installed' || echo "$p"; done)
   if [ -n "$missing" ]; then

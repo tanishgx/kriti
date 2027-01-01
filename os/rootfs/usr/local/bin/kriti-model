@@ -10,18 +10,40 @@ if [ $# = 0 ]; then
   own=yes
   . /etc/environment
   set -- "$KRITI_MODEL" "$KRITI_VISION_MODEL" nomic-embed-text
+  have=$(du -sm /var/lib/ollama/models | cut -f1) free=$(df -m --output=avail /var/lib/ollama | tail -1)
+  if [ $((have + free)) -lt 12000 ]; then
+    echo "Too little space: the models need about 12 GB and this disk has $((free / 1000)) GB free."
+    echo "Put Kriti OS on a disk or USB stick of 32 GB or more."
+    exit 1
+  fi
+fi
+
+online() { curl -s -o /dev/null --max-time 8 https://registry.ollama.ai/v2/; }
+if ! online; then
+  echo "Connecting…"
+  nm-online -q -t 15 || true
+  if ! online && [ -t 0 ]; then
+    echo "Not online. Plug in a cable, or choose a Wi-Fi network on the next screen."
+    printf "Press Enter to go on. "; read -r _ || true
+    nmtui-connect || true
+    printf '\033[0m\033[H\033[2J'; echo "Connecting…"
+    nm-online -q -t 15 || true
+  fi
+  online || { echo "Still not online. Once you are, type: !sudo kriti-model"; exit 1; }
 fi
 unit=kriti-model-download
+echo "Starting…"
 systemd-run --quiet --collect --unit=$unit --uid=ollama --gid=ollama \
   -E HOME=/var/lib/ollama -E OLLAMA_MODELS=/var/lib/ollama/models \
   -E OLLAMA_NOPRUNE=1 -E OLLAMA_NO_CLOUD=1 -E OLLAMA_HOST=127.0.0.1:11435 \
   ${HTTPS_PROXY:+-E HTTPS_PROXY="$HTTPS_PROXY"} ${SSL_CERT_FILE:+-E SSL_CERT_FILE="$SSL_CERT_FILE"} \
   /usr/bin/ollama serve
-trap 'systemctl stop $unit' EXIT INT TERM
-export OLLAMA_HOST=127.0.0.1:11435
+trap 'systemctl stop $unit 2>/dev/null || true' EXIT
+trap 'echo; echo "Stopped. To go on where it was: !sudo kriti-model"; exit 130' INT TERM
+export OLLAMA_HOST=127.0.0.1:11435 HOME="${HOME:-/root}"   # no HOME at the first start, and Ollama insists
 i=0
 until ollama list >/dev/null 2>&1; do
-  i=$((i + 1)); [ $i -lt 30 ] || { echo "Ollama didn't start."; exit 1; }
+  i=$((i + 1)); [ $i -lt 30 ] || { echo "The download service didn't start:"; journalctl -u $unit -n 5 -o cat; exit 1; }
   sleep 1
 done
 for model; do
