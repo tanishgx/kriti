@@ -260,6 +260,8 @@ def approve(action, payload):
 
 # ── Running things ────────────────────────────────────────────────────────────
 
+STOPPED = -2      # the exit code of a command that he stopped with Ctrl+C
+
 _ONLY_CD = re.compile(r"^\s*cd(\s+[^;&|<>\n]+)?\s*$")
 
 
@@ -307,7 +309,7 @@ def run_shell(command):
         proc.terminate()
         proc.wait()
         print(color("\n  stopped", "dim"))
-        return 130, tail + "\n(stopped by the user)"
+        return STOPPED, tail + "\n(stopped by the user)"
     finally:
         listening = False
 
@@ -423,7 +425,7 @@ def remind(action, payload):
 
 def perform(action, payload, state, untrusted):
     """Approve and run one action. Returns (the result text the model reads next, ok).
-    ok is None if the user declined it."""
+    ok is None if the user declined or stopped it."""
     if action in ("REMIND", "UNREMIND"):
         return remind(action, payload)
     # Opensky asks before each click or keystroke itself. Text from a command, a
@@ -433,6 +435,9 @@ def perform(action, payload, state, untrusted):
         return f"{action} was NOT run: the user declined it.", None
     if action == "SHELL":
         code, output = run_shell(payload)
+        if code == STOPPED:     # that's a no as well. As a failure, she'd try it again.
+            body = f"$ {payload}\n{printable(output).strip()}"
+            return kriti.untrusted_block("COMMAND RESULT", body), None
         print(color(f"  exit {code}", "dim" if code == 0 else "red"))
         body = f"$ {payload}\n{printable(output).strip() or '(no output)'}\n(exit code {code})"
         return kriti.untrusted_block("COMMAND RESULT", body), code == 0
@@ -604,8 +609,9 @@ CHAT_FILE    = os.path.join(kriti.SAVE_DIR, "kriti_os_chat.json")
 CHAT_KEEP    = 16     # messages
 RESULT_KEEP  = 600    # characters of an old result
 # The model reads 8192 tokens at most, and Ollama silently drops what's over. Her
-# instructions take about 1600, and an answer that writes a file needs room too.
-CONVERSATION_LIMIT = 5000   # tokens
+# instructions and the list of actions take about 2400 (measured), tokens() can be
+# 15% too low, and an answer that writes a file needs room too.
+CONVERSATION_LIMIT = 4300   # tokens
 
 
 def load_chat():

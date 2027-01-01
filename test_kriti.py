@@ -1666,7 +1666,7 @@ class TestOsRequest(unittest.TestCase):
 
     def test_fit_drops_the_oldest_talk_first(self):
         messages = [{"role": "system", "content": "S"}]
-        messages += [{"role": r, "content": f"{i}{r}" + "9" * 830}
+        messages += [{"role": r, "content": f"{i}{r}" + "9" * (kriti_os.CONVERSATION_LIMIT // 6 - 3)}
                      for i in range(5) for r in ("user", "assistant")]
         messages.append({"role": "user", "content": "now"})
         kriti_os.fit(messages)
@@ -1797,6 +1797,12 @@ class TestOsRequest(unittest.TestCase):
             self.assertEqual(kriti_os.split_actions(reply), ("", [("SHELL", file)]))
         for reply in ("Use this:\n" + file, "cat > a.txt", "cat > a.txt <<END\nno end"):
             self.assertEqual(kriti_os.split_actions(reply)[1], [])
+
+    def test_a_command_he_stops_is_not_tried_again(self):
+        with patch.object(kriti_os, "run_shell", return_value=(kriti_os.STOPPED, "half\n(stopped by the user)")):
+            seen, chat = self._run(["[[SHELL:sleep 99]]", "[[SHELL:sleep 99]]"])
+        self.assertEqual(len(seen), 1)
+        self.assertIn("stopped by the user", chat[-1]["content"])
 
     def test_she_never_ends_in_silence(self):
         for bad in ("[[crontab -l]]", "", "\n"):
