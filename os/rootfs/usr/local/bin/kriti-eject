@@ -1,0 +1,24 @@
+#!/bin/bash
+# Close every USB stick and memory card, so that they can be taken out. What was
+# copied to them may still be on its way until this says so.
+set -uo pipefail
+mapfile -t open < <(lsblk -rno PATH,MOUNTPOINT,PKNAME | grep " /media/$(id -un)/" || true)
+[ ${#open[@]} -gt 0 ] || { echo "Nothing is plugged in."; exit 0; }
+echo "Finishing the writing…"
+failed=0; disks=()
+for line in "${open[@]}"; do
+  read -r path where disk <<< "$line"
+  where=$(printf '%b' "$where")       # \x20 is a space
+  if out=$(udisksctl unmount --no-user-interaction -b "$path" 2>&1); then
+    disks+=("${disk:-${path#/dev/}}"); echo "${where##*/} is closed."
+  else
+    failed=1
+    if [[ $out == *busy* ]]; then echo "${where##*/} is still in use. Close what uses it, then try again:"; fuser -vm "$where" 2>&1 | tail -n +2
+    else echo "${where##*/} couldn't be closed: ${out##*: }"; fi
+  fi
+done
+for disk in $(printf '%s\n' "${disks[@]:-}" | sort -u); do
+  lsblk -nro MOUNTPOINTS "/dev/$disk" | grep -q . || udisksctl power-off --no-user-interaction -b "/dev/$disk" >/dev/null 2>&1 || true
+done
+[ $failed = 0 ] && echo "You can take it out now."
+exit $failed

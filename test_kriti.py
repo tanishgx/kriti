@@ -1173,6 +1173,7 @@ class TestAvatar(unittest.TestCase):
 # ═════════════════════════════════════════════════════════════════════════════
 # Kriti OS shell (kriti_os.py)
 # ═════════════════════════════════════════════════════════════════════════════
+import kriti_drives  # noqa: E402
 import kriti_os      # noqa: E402
 import kriti_tools   # noqa: E402
 
@@ -1208,6 +1209,76 @@ class TestSchedulerInterval(unittest.TestCase):
             with patch.object(module, "IntervalTrigger", create=True) as interval:
                 scheduler._register({"id": "a", "trigger": {"type": "interval", **trigger}})
             interval.assert_called_once_with(**want)
+
+
+class TestDrives(unittest.TestCase):
+
+    def _part(self, name, label=None, fs="vfat", at=None, parttype=None, **more):
+        return {"name": name, "tran": None, "rm": False, "hotplug": False, "type": "part", "fstype": fs,
+                "label": label, "mountpoints": [at], "parttype": parttype, **more}
+
+    def _disk(self, name, *parts, tran="usb", **more):
+        return self._part(name, fs=more.pop("fs", None), **{"type": "disk", "tran": tran, **more},
+                          **({"children": list(parts)} if parts else {}))
+
+    def test_opens_only_what_can_be_unplugged(self):
+        p = self._part
+        tree = [
+            self._disk("nvme0n1", p("nvme0n1p1", "Windows", "ntfs"), tran="nvme"),
+            self._disk("sda", p("sda1", at="/efi"), p("sda2", at="/"), p("sda3", "extra")),
+            self._disk("sdb", p("sdb1", "EFI", parttype=kriti_drives._EFI), p("sdb2", "PHOTOS", "exfat")),
+            self._disk("sdc", fs="vfat", label="WHOLE"),
+            self._disk("sdd", p("sdd1", "open", at="/media/me/open"), p("sdd2", "locked", "crypto_LUKS")),
+            self._disk("mmcblk0", p("mmcblk0p1"), tran=None, hotplug=True),
+            self._disk("sr0", fs="iso9660", type="rom"),
+        ]
+        self.assertEqual(kriti_drives.closed_partitions(tree), [
+            ("sdb", "sdb2", "PHOTOS"), ("sdc", "sdc", "WHOLE"), ("mmcblk0", "mmcblk0p1", "mmcblk0p1")])
+
+    def test_each_stick_is_opened_once_until_plugged_in_again(self):
+        tree = [self._disk("sdb", self._part("sdb1", "PHOTOS"))]
+        done = types.SimpleNamespace(returncode=0, stdout="Mounted /dev/sdb1 at /media/me/PHOTOS\n", stderr="")
+        with patch.object(kriti_drives, "_names", None), patch.object(kriti_drives, "_tried", set()), \
+             patch.object(kriti_drives.os, "listdir", return_value=["sdb", "sdb1"]), \
+             patch.object(kriti_drives.shutil, "which", return_value="/x"), \
+             patch.object(kriti_drives, "_tree", return_value=tree), \
+             patch.object(kriti_drives, "_sequence", side_effect=["7", "7", "7", "8"]), \
+             patch.object(kriti_drives.subprocess, "run", return_value=done) as run:
+            self.assertIn("/media/me/PHOTOS", kriti_drives.open_new()[0])
+            self.assertEqual(kriti_drives.open_new() + kriti_drives.open_new() + kriti_drives.open_new(), [])
+            self.assertEqual(run.call_count, 1)
+            kriti_drives.os.listdir.return_value = ["sdb", "sdb1", "sdb2"]
+            self.assertEqual(len(kriti_drives.open_new()), 1)
+
+    def test_shows_what_is_open(self):
+        with tempfile.NamedTemporaryFile("w") as f:
+            f.write(f"/dev/sdb1 {kriti_drives.HOME}/MY\\040STICK vfat rw 0 0\n/dev/sda2 / ext4 rw 0 0\n")
+            f.flush()
+            with patch.object(kriti_drives.shutil, "disk_usage",
+                              return_value=types.SimpleNamespace(free=28.4e9)):
+                self.assertEqual(kriti_drives.opened(f.name),
+                                 [(kriti_drives.HOME + "/MY STICK", "28.4 GB free")])
+
+
+class TestFolders(unittest.TestCase):
+
+    def setUp(self):
+        self.addCleanup(os.chdir, os.getcwd())
+        self.top = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.top, ignore_errors=True)
+        os.mkdir(self.top + "/MY PHOTOS")
+
+    def test_cd_takes_names_with_spaces_however_typed(self):
+        for typed in ('cd "MY PHOTOS"', "cd MY PHOTOS", "cd 'MY PHOTOS'", "cd MY\\ PHOTOS", '!cd "MY PHOTOS"'):
+            os.chdir(self.top)
+            kriti_os.handle(typed, {})
+            self.assertEqual(os.getcwd(), self.top + "/MY PHOTOS", typed)
+
+    def test_a_vanished_folder_takes_him_home(self):
+        os.chdir(self.top + "/MY PHOTOS")
+        os.rmdir(self.top + "/MY PHOTOS")
+        with patch("builtins.print"), patch.dict(os.environ, {"HOME": self.top}):
+            self.assertEqual(kriti_os.current_folder(), self.top)
 
 
 class TestBatteryWarning(unittest.TestCase):

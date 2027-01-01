@@ -10,6 +10,13 @@ if [ $# = 0 ]; then
   own=yes
   . /etc/environment
   set -- "$KRITI_MODEL" "$KRITI_VISION_MODEL" nomic-embed-text
+  if [ "$(awk '/^MemTotal/{print int($2/1000)}' /proc/meminfo)" -lt 12000 ]; then
+    echo "This computer has $(awk '/^MemTotal/{print int($2/1000000 + .5)}' /proc/meminfo) GB of memory. Kriti's model needs 16 GB, and probably won't start here."
+    if [ -t 0 ]; then
+      printf "Download it anyway? [y/N]: "; read -r answer || answer=n
+      case $answer in [Yy]*) ;; *) echo "Not downloaded. To do it later: !sudo kriti-model"; exit 1 ;; esac
+    fi
+  fi
   have=$(du -sm /var/lib/ollama/models | cut -f1) free=$(df -m --output=avail /var/lib/ollama | tail -1)
   if [ $((have + free)) -lt 12000 ]; then
     echo "Too little space: the models need about 12 GB and this disk has $((free / 1000)) GB free."

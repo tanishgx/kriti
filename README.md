@@ -162,6 +162,7 @@ You can keep using it from the stick, or type `/install` to copy it, with your f
 | `/do TASK` | give a task straight to Opensky |
 | "remind me at 6pm to…" | she tells you then, or at the next start if the computer was off. `/reminders` lists them |
 | `/update` | get the newest Kriti from GitHub; your files, settings and models stay |
+| `/eject` | close USB sticks and memory cards before you take them out. They open by themselves when you plug them in, and she tells you where |
 | `/install` | copy this system to another disk, such as the one inside the computer |
 | `/life` | missions, wishlist, quests, settings |
 | `/help` | the rest, including `/reboot` and `/off` |
