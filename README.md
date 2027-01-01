@@ -133,7 +133,7 @@ It's a small Ubuntu 24.04 system with the models built in, for 64-bit Intel/AMD 
 
 **Get the image** in one of two ways:
 
-- **Let GitHub build it**, the easy way from a Mac or Windows. In your copy of this repository open *Actions → Kriti OS image → Run workflow*. When it's done, download `kriti-os-lite` from the run's page and unzip it twice (`.zip`, then `.gz`). This small image has no models inside: the first start offers to connect to Wi-Fi and download them, about 10 GB. If you skip that, type `!sudo kriti-model` later.
+- **Let GitHub build it**, the easy way from a Mac or Windows. In your copy of this repository open *Actions → Kriti OS image → Run workflow*. It builds the image and tries it out in a virtual machine, from the first start to `/install`. When it's done, download `kriti-os-lite` from the run's page and unzip it twice (`.zip`, then `.gz`). This small image has no models inside: the first start offers to connect to Wi-Fi and download them, about 10 GB. If you skip that, type `!sudo kriti-model` later.
 - **Build it yourself** with Docker, models included. It needs about 70 GB free (in Docker Desktop, raise the disk limit) and 11 GB of downloads:
 ```bash
 os/build.sh                  # → out/kriti-os.img, about 16 GB

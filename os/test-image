@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Start the finished image in a virtual machine, as a person would, and check it.
+
+    os/test-image [--models] [--out FOLDER] IMAGE
+
+It starts a copy of the image as a USB stick, answers the first questions, tries the
+prompt, and uses /install to copy it to a second disk. Then it starts that disk alone,
+without a network. With --models it also downloads the real models (10 GB) and gives
+Kriti a few requests. Keys go in by the emulated keyboard. The results come back by the
+serial line, where one can log in too, and /dev/vcsu1 is the text on the screen.
+
+Needs qemu-system-x86, ovmf, 15 GB of free space (45 with --models) and, to be quick,
+/dev/kvm. Exits with 1 if a check fails.
+"""
+import argparse
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+
+PASSWORD = "orchid-lamp7"
+KEYS = {" ": "spc", "\n": "ret", "-": "minus", "=": "equal", "/": "slash", ".": "dot", ",": "comma",
+        ";": "semicolon", "'": "apostrophe", "\\": "backslash", "[": "bracket_left", "]": "bracket_right"}
+SHIFTED = {"!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9",
+           ")": "0", "_": "minus", "+": "equal", "?": "slash", ">": "dot", "<": "comma", ":": "semicolon",
+           '"': "apostrophe", "|": "backslash"}
+results = []
+
+
+def check(name, ok, detail=""):
+    results.append(ok)
+    print(("  ok    " if ok else "  FAIL  ") + name, flush=True)
+    if not ok and detail:
+        print("        " + str(detail).strip().replace("\n", "\n        "), flush=True)
+    return ok
+
+
+class Machine:
+    def __init__(self, folder, drives, memory, network):
+        self.folder, self.seen = folder, ""
+        kvm = os.access("/dev/kvm", os.W_OK)
+        self.patience = 1 if kvm else 6     # emulation is that much slower
+        for s in ("monitor", "serial"):
+            if os.path.exists(f"{folder}/{s}"):
+                os.remove(f"{folder}/{s}")
+        self.qemu = subprocess.Popen(
+            ["qemu-system-x86_64", "-machine", "q35", "-accel", "kvm" if kvm else "tcg,thread=multi",
+             "-cpu", "host" if kvm else "max,avx2=off", "-smp", "4", "-m", memory,
+             "-bios", os.environ.get("OVMF", "/usr/share/ovmf/OVMF.fd"), "-device", "qemu-xhci", *drives,
+             *(["-nic", "user,model=e1000e"] if network else ["-nic", "none"]),
+             "-vga", "std", "-display", "none",
+             "-monitor", f"unix:{folder}/monitor,server,nowait", "-serial", f"unix:{folder}/serial,server,nowait"],
+            stdin=subprocess.DEVNULL)
+        self.monitor, self.serial = self._connect("monitor"), self._connect("serial")
+        self.serial.settimeout(1)
+
+    def _connect(self, name):
+        for _ in range(50):
+            try:
+                s = socket.socket(socket.AF_UNIX)
+                s.connect(f"{self.folder}/{name}")
+                return s
+            except OSError:
+                time.sleep(0.2)
+        raise SystemExit("QEMU didn't start")
+
+    def key(self, name):
+        self.monitor.sendall(f"sendkey {name}\n".encode())
+        time.sleep(0.07)
+
+    def type(self, text):
+        for c in text:
+            if c in SHIFTED or c.isupper():
+                self.key("shift-" + SHIFTED.get(c, c.lower()))
+            else:
+                self.key(KEYS.get(c, c))
+
+    def picture(self, name):
+        self.monitor.sendall(f"screendump {self.folder}/{name}.ppm\n".encode())
+        time.sleep(1)
+
+    def expect(self, pattern, seconds):
+        """Read the serial line until the pattern shows up. Returns the match or None."""
+        end = time.time() + seconds * self.patience
+        while time.time() < end:
+            m = re.search(pattern, self.seen, re.S)
+            if m:
+                self.seen = self.seen[m.end():]
+                return m
+            try:
+                self.seen += self.serial.recv(65536).decode(errors="replace").replace("\r", "")
+            except TimeoutError:
+                pass
+        return None
+
+    def log_in(self):
+        for _ in range(4):
+            self.seen = ""
+            self.serial.sendall(b"\n")
+            if not self.expect(r"login: ", 15):
+                continue
+            self.serial.sendall(b"kriti\n")
+            if not self.expect(r"Password: ", 15):
+                continue
+            self.serial.sendall(PASSWORD.encode() + b"\n")
+            if self.expect(r"\$ ", 15):
+                self.run("stty -echo; PS1=; PS2=; export PAGER=cat SYSTEMD_PAGER=cat TERM=dumb")
+                self.run(f"echo {PASSWORD} | sudo -S -p '' true")
+                return True
+        return False
+
+    def run(self, command, seconds=40):
+        """Run a command over the serial line. Returns (exit code, output)."""
+        self.seen = ""
+        self.serial.sendall(f"{{ {command}\n}} 2>&1; echo \"@@$((40+2))@$?@@\"\n".encode())
+        m = self.expect(r"(.*?)@@42@(\d+)@@\n", seconds)
+        return (int(m.group(2)), m.group(1).strip()) if m else (None, "no answer: " + self.seen[-500:])
+
+    def screen(self):
+        text = self.run("sudo python3 -c \"import os; c = os.get_terminal_size(os.open('/dev/tty1', 2048)).columns; "
+                        "t = open('/dev/vcsu1', 'rb').read().decode('utf-32-le'); "
+                        "print(chr(10).join(t[i:i+c] for i in range(0, len(t), c)))\"")[1]
+        return "\n".join(line.rstrip() for line in text.splitlines()).strip()
+
+    def wait_for(self, pattern, seconds):
+        """Wait until the screen matches. Returns the screen's text, or None."""
+        end = time.time() + seconds * self.patience
+        while time.time() < end:
+            text = self.screen()
+            if re.search(pattern, text, re.S):
+                return text
+            time.sleep(1)
+        return None
+
+    def off(self):
+        self.type("/off\n")
+        try:
+            self.qemu.wait(60 * self.patience)
+            return True
+        except subprocess.TimeoutExpired:
+            self.qemu.kill()
+            self.qemu.wait()
+            return False
+
+
+def healthy(vm):
+    _, state = vm.run("systemctl is-system-running --wait", 90)
+    _, failed = vm.run("systemctl --failed --no-legend --plain")
+    check("every service started", state == "running" and not failed, f"{state}\n{failed}")
+    _, active = vm.run("systemctl is-active ollama kriti-display kriti-windows NetworkManager cron")
+    check("model service, hidden screen, network and cron run", active.split() == ["active"] * 5, active)
+    # The address is a public one. The service itself must not get there, offline or not.
+    _, rule = vm.run("systemctl show ollama -p IPAddressDeny -p IPAddressAllow")
+    check("the model service may only talk to this computer",
+          "IPAddressDeny=0.0.0.0/0 ::/0" in rule or "IPAddressDeny=::/0 0.0.0.0/0" in rule, rule)
+    code, text = vm.run("readlink /etc/kernel/postinst.d/zz-kriti && sudo /usr/local/lib/kriti/bootfiles")
+    check("new kernels reach the boot partition", code == 0, text)
+
+
+def ask(vm, request, done, answers=("y",) * 8, seconds=240):
+    """Type a request, approve what she asks, and check the outcome."""
+    vm.type("/new\n/clear\n" + request + "\n")
+    time.sleep(2)
+    for answer in (*answers, None):
+        text = vm.wait_for(r"(\[y/N\]|›)$", seconds) or ""
+        if answer is None or not text.endswith("[y/N]"):
+            break
+        vm.type(answer + "\n")
+        time.sleep(2)
+    text = vm.screen()
+    check(f"request: {request}", done(text), text)
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("image")
+    p.add_argument("--models", action="store_true")
+    p.add_argument("--out", default="out/test")
+    a = p.parse_args()
+    folder = os.path.abspath(a.out)
+    os.makedirs(folder, exist_ok=True)
+    stick, disk = folder + "/stick.img", folder + "/disk.img"
+    subprocess.run(["cp", "--sparse=always", a.image, stick], check=True)
+    for path in (stick, disk):
+        with open(path, "ab") as f:
+            f.truncate(32 * 10 ** 9)      # as large as the smallest stick that is recommended
+    memory = "12500M" if a.models else "4G"
+    on_usb = ["-drive", f"file={stick},format=raw,if=none,id=stick,cache=unsafe", "-device", "usb-storage,drive=stick"]
+    inside = ["-drive", f"file={disk},format=raw,if=none,id=disk,cache=unsafe", "-device", "nvme,drive=disk,serial=1"]
+
+    print("First start, from the stick", flush=True)
+    vm = Machine(folder, on_usb + inside, memory, network=True)
+    try:
+        if not check("the system starts", bool(vm.expect(r"login: ", 120))):
+            return
+        time.sleep(5 * vm.patience)
+        vm.picture("1-first-start")
+        vm.type(f"{PASSWORD}\n")
+        time.sleep(2 * vm.patience)
+        vm.type(f"{PASSWORD}\n")
+        time.sleep(2 * vm.patience)
+        if not check("it takes a password", vm.log_in()):
+            return
+        check("it asks for the time zone", bool(vm.wait_for(r"Time zone \[", 20)), vm.screen())
+        vm.type("asia/kolkata\n")
+        check("it offers the models", bool(vm.wait_for(r"Download them now\?", 20)), vm.screen())
+        vm.type("y\n" if a.models else "n\n")
+        ready = vm.wait_for(r"KRITI OS.*›$", 1800 if a.models else 60)
+        vm.picture("2-prompt")
+        if not check("Kriti's prompt is there", bool(ready), vm.screen()):
+            return
+        check("the time zone is set", vm.run("date +%Z")[1] == "IST")
+        check("the system fills the stick", int(vm.run("df -m --output=size / | tail -1")[1]) > 25000)
+        healthy(vm)
+        vm.type("!echo mine > mine.txt\n/status\n")
+        check("the prompt runs commands", bool(vm.wait_for(r"Disk free", 20)), vm.screen())
+        check("the browser for Opensky starts", vm.run(
+            "DISPLAY=:99 timeout 60 sh -c 'epiphany-browser about:blank >/dev/null 2>&1 & "
+            "until xdotool search --class epiphany >/dev/null 2>&1; do sleep 1; done'; c=$?; pkill epiphany; (exit $c)", 70)[0] == 0)
+        if a.models:
+            check("the models are there", "local, offline" in ready, ready)
+            ask(vm, "who wrote Hamlet?", lambda t: "Shakespeare" in t and "[y/N]" not in t)
+            ask(vm, "make a folder called trip and put a file list.txt with three things to pack in it",
+                lambda t: vm.run("grep -c . ~/trip/list.txt")[1].isdigit() and int(vm.run("grep -c . ~/trip/list.txt")[1]) >= 3)
+            vm.picture("3-request")
+
+        print("Installing on the inner disk", flush=True)
+        vm.type("/clear\n/install\n")
+        text = vm.wait_for(r"password for kriti|type the disk's name", 20) or ""
+        if "type the disk's name" not in text:
+            vm.type(PASSWORD + "\n")
+        text = vm.wait_for(r"type the disk's name", 20) or ""
+        check("it offers the inner disk and not the stick", "nvme0n1" in text and "sda" not in text, text or vm.screen())
+        vm.type("nvme0n1\n")
+        vm.wait_for(r"Type ERASE", 20)
+        vm.type("ERASE\n")
+        done = vm.wait_for(r"Done\. Shut down|went wrong|exit \d", 900)
+        vm.picture("4-installed")
+        if not check("it copies itself", bool(done) and "Done. Shut down" in done, vm.screen()):
+            return
+        check("it shuts down", vm.off())
+    finally:
+        vm.picture("last-from-stick") if vm.qemu.poll() is None else None
+        vm.qemu.kill()
+        vm.qemu.wait()
+    os.remove(stick)
+
+    print("Starting from the inner disk alone, without a network", flush=True)
+    vm = Machine(folder, inside, memory, network=False)
+    try:
+        if not check("the system starts", bool(vm.expect(r"login: ", 120))) or not check(
+                "the password still works", vm.log_in()):
+            return
+        check("Kriti's prompt is there", bool(vm.wait_for(r"KRITI OS.*›$", 60)), vm.screen())
+        source = vm.run("findmnt -no SOURCE /; findmnt -no SOURCE /efi; cat ~/mine.txt")[1]
+        check("it runs from that disk, with the files", source.split() == ["/dev/nvme0n1p2", "/dev/nvme0n1p1", "mine"], source)
+        healthy(vm)
+        if a.models:
+            ask(vm, "who wrote Hamlet?", lambda t: "Shakespeare" in t)
+            ask(vm, "rename mine.txt to yours.txt", lambda t: vm.run("cat ~/yours.txt")[1] == "mine")
+        vm.picture("5-from-disk")
+        check("it shuts down", vm.off())
+    finally:
+        vm.qemu.kill()
+        vm.qemu.wait()
+    os.remove(disk)
+
+
+if __name__ == "__main__":
+    main()
+    print(f"{results.count(True)} of {len(results)} checks passed")
+    sys.exit(0 if results and all(results) else 1)

@@ -1,14 +1,22 @@
 # Builds the small Kriti OS image (without the models) on GitHub's computers, so
 # you don't need Docker or an Intel/AMD machine. Start it by hand: Actions >
 # Kriti OS image > Run workflow. The result is under "Artifacts" on the run's page.
+# The image is started and tried out in a virtual machine first (os/test-image). If
+# that fails, there is no image to download, only screenshots of what happened.
 name: Kriti OS image
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: Also try it with the real models (10 GB, takes longer)
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   image:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Make room
@@ -17,6 +25,23 @@ jobs:
           df -h /
       - name: Build
         run: KRITI_LITE=1 os/build.sh --progress plain
+      - name: Try it out
+        run: |
+          docker system prune -af >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 ovmf imagemagick
+          sudo chmod 666 /dev/kvm
+          df -h / && free -g
+          python3 -u os/test-image --out test ${{ inputs.models && '--models' || '' }} out/kriti-os.img
+      - name: Screenshots
+        if: always()
+        run: mogrify -format png test/*.ppm
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: test/*.png
+          retention-days: 14
       - name: Compress
         run: gzip -1 out/kriti-os.img && ls -lh out
       - uses: actions/upload-artifact@v4
