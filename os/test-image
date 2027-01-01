@@ -13,6 +13,7 @@ Needs qemu-system-x86, ovmf, 15 GB of free space (45 with --models) and, to be q
 /dev/kvm. Exits with 1 if a check fails.
 """
 import argparse
+import codecs
 import os
 import re
 import socket
@@ -55,6 +56,7 @@ class Machine:
             stdin=subprocess.DEVNULL)
         self.monitor, self.serial = self._connect("monitor"), self._connect("serial")
         self.serial.settimeout(1)
+        self.decode = codecs.getincrementaldecoder("utf-8")("replace").decode    # a sign can arrive in halves
 
     def _connect(self, name):
         for _ in range(50):
@@ -90,7 +92,7 @@ class Machine:
                 self.seen = self.seen[m.end():]
                 return m
             try:
-                self.seen += self.serial.recv(65536).decode(errors="replace").replace("\r", "")
+                self.seen += self.decode(self.serial.recv(65536)).replace("\r", "")
             except TimeoutError:
                 pass
         return None
@@ -161,16 +163,19 @@ def healthy(vm):
 
 def ask(vm, request, done, answers=("y",) * 8, seconds=240):
     """Type a request, approve what she asks, and check the outcome."""
-    vm.type("/new\n/clear\n" + request + "\n")
+    vm.type("/new\n/clear\n")
+    time.sleep(2)
+    vm.type(request + "\n")
+    started = time.time()
     time.sleep(2)
     for answer in (*answers, None):
-        text = vm.wait_for(r"(\[y/N\]|›)$", seconds) or ""
+        text = vm.wait_for(r"(\[y/N\]|\n~[^\n›]*›)$", seconds) or ""     # not "kriti ›", she's still at it then
         if answer is None or not text.endswith("[y/N]"):
             break
         vm.type(answer + "\n")
         time.sleep(2)
     text = vm.screen()
-    check(f"request: {request}", done(text), text)
+    check(f"request ({time.time() - started:.0f} s): {request}", done(text), text)
 
 
 def main():
