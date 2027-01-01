@@ -96,6 +96,9 @@ How to work:
 
 If you have no tools to call, write the action alone on its own line instead:
 [[SHELL:ls -la]]
+[[SHELL:cat > hello.py <<'END'
+print("hello")
+END]]
 [[OPENSKY:on https://example.org open the page about domains and read out its first line]]
 [[REMIND:20m|drink water]]  [[REMIND:tomorrow 09:00|call the bank]]  [[UNREMIND:1]]
 [[DONE:task id]]  [[UNDONE:task id]]  [[QUEST_DONE:quest id:milestone number]]
@@ -136,6 +139,9 @@ _TAG_START = re.compile(r"\s*\[\[[A-Z_]+:")
 _OURS_START = re.compile(r"\s*\[\[(SHELL|OPENSKY):")
 # Small models now and then write "SHELL ls -la" and forget the brackets.
 _BARE_LINE = re.compile(r"^\s*`*(SHELL|OPENSKY)[: ]\s*([^`]+?)`*\s*$")
+
+# Or write the whole command that saves a file, as if that were the answer.
+_BARE_FILE = re.compile(r"\s*(?:```\w*\n)?(cat\s*>>?\s*\S+\s*<<-?\s*(['\"]?)(\w+)\2\n.*?\n\3)\s*(?:```)?\s*", re.S)
 
 
 def to_tag(name, args):
@@ -182,6 +188,9 @@ def split_actions(reply):
     if m:
         actions.append((m.group(1), m.group(2)))
         rest = reply.rstrip().splitlines()[:-1]
+    m = _BARE_FILE.fullmatch(reply) if not actions else None
+    if m:
+        actions, rest = [("SHELL", m.group(1))], []
     return "\n".join(rest), actions
 
 
@@ -686,6 +695,10 @@ _CHANGES = re.compile(r"""(^|[;&|(\n]|\b(sudo|xargs|then|do|exec)\s)\s*
     | \bsed\b[^|;&\n]*\s-\w*i | -delete\b | (?<![>&\d])>(?!>|&|\s*/dev/null)""", re.X)
 
 
+# Programs that fill the screen and wait for keys. Hers have no keyboard.
+_NEEDS_KEYS = re.compile(r"(^|[;&|(\n])\s*(sudo\s+)?(nano|pico|vim?|nvim|emacs|htop|nmtui[-\w]*|top(?!\s[^|;&]*-\w*b))(?=\s|$|;)")
+
+
 def looks_wrong(state, messages, offered, command, text):
     """Have her check a command before he sees it. Small models now and then pick the
     wrong file, but notice it when asked: in a trial, 12 of 15 wrong commands were
@@ -698,6 +711,22 @@ def looks_wrong(state, messages, offered, command, text):
         {"role": "assistant", "content": f"[[SHELL:{command}]]"},
         {"role": "user", "content": question}], offered)
     return "wrong" in answer.strip()[:20].lower()
+
+
+_SEARCH = re.compile(r"duckduckgo\.com|google\.[a-z.]+/search|bing\.com/search|\bddgs\b")
+
+
+def needs_the_web(state, messages, offered, command, text):
+    """Ask her whether a search is worth it. Without this, 10 of 15 questions such as
+    "who wrote Hamlet" became web searches, which offline end without an answer. Asked
+    like this, she told 13 of 13 apart."""
+    answer = ask_model(state, messages + [
+        {"role": "assistant", "content": f"[[SHELL:{command}]]"},
+        {"role": "user", "content":
+         f"Before that runs: My request was: {text}\nDoes the answer change from week to week, such as "
+         "news, weather, prices or results, or did I ask you to search the web? Answer with one word, "
+         "yes or no."}], offered)
+    return not answer.strip().lower().startswith("no")
 
 
 def just_before(history):
@@ -727,6 +756,7 @@ def request(state, text):
     worked, ok = None, True    # the last action, if it succeeded
     doubted = False            # whether she's having a second go at this step
     silent = False             # whether her last reply had nothing to show or run
+    searched = False           # whether she was asked if a search is needed
     before = files_here()
     for _ in range(MAX_STEPS):
         current_folder()
@@ -768,6 +798,30 @@ def request(state, text):
 
         # One at a time, so she sees each result before deciding what's next.
         action, payload = actions[0] if actions else ("WEB_SEARCH", "")
+        if action == "SHELL" and _NEEDS_KEYS.search(payload) and "<<" not in payload:
+            record.pop()
+            print("\r\033[K", end="")
+            messages += [
+                {"role": "assistant", "content": reply.strip()},
+                {"role": "user", "content":
+                 "It was NOT run: that program waits for keys, and nobody can type into your commands. To "
+                 "write a file, use cat > name <<'END', its lines, then END. If he wants to use the "
+                 f"program himself, tell him to type !{payload.strip().splitlines()[0][:80]}\n"
+                 f"My request was: {text}"}]
+            fit(messages)
+            continue
+        if action == "SHELL" and not searched and _SEARCH.search(payload) and permitted(action, persona):
+            searched = True
+            if not needs_the_web(state, messages, offered, payload, text):
+                record.pop()
+                print("\r\033[K", end="")
+                messages += [
+                    {"role": "assistant", "content": reply.strip()},
+                    {"role": "user", "content":
+                     "It was NOT run: you know this without the web. Answer from memory, without an "
+                     f"action. My request was: {text}"}]
+                fit(messages)
+                continue
         if (action == "SHELL" and actions[0] != worked and _CHANGES.search(payload)
                 and permitted(action, persona)):
             print(color("  checking it…", "dim"), end="", flush=True)
@@ -964,6 +1018,12 @@ def handle(line, state):
             print(color("\n  stopped", "dim"))
         except requests.exceptions.ConnectionError:
             print("\n" + model_status(state))
+        except requests.HTTPError as e:
+            if e.response is not None and e.response.status_code >= 500:
+                print(color("\n  ✗ The model stopped twice, most likely because memory ran out.\n"
+                            "  Close other programs (!htop shows them), or type /reboot.", "red"))
+            else:
+                print(color(f"\n  ✗ {e}", "red"))
         except requests.RequestException as e:
             print(color(f"\n  ✗ {e}", "red"))
     return True

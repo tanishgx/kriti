@@ -1260,6 +1260,16 @@ class TestDrives(unittest.TestCase):
                                  [(kriti_drives.HOME + "/MY STICK", "28.4 GB free")])
 
 
+class TestModelStopped(unittest.TestCase):
+
+    def test_says_what_to_do(self):
+        r = types.SimpleNamespace(status_code=500)
+        with patch.object(kriti_os, "request", side_effect=kriti_os.requests.HTTPError("500 url", response=r)), \
+             patch("builtins.print") as shown:
+            self.assertTrue(kriti_os.handle("hello", {}))
+        self.assertIn("memory ran out", str(shown.call_args_list))
+
+
 class TestFolders(unittest.TestCase):
 
     def setUp(self):
@@ -1762,6 +1772,31 @@ class TestOsRequest(unittest.TestCase):
         for messages in (seen[1], chat):
             said = [m["content"] for m in messages if m["role"] == "assistant"][0]
             self.assertEqual(said, "Three steps.\n[[SHELL:echo 1]]")
+
+    def test_searches_only_for_what_changes(self):
+        search = '[[SHELL:echo "https://lite.duckduckgo.com/lite/?q=x"]]'
+        seen, chat = self._run([search, "No", "Shakespeare."])
+        self.assertEqual(len(seen), 3)
+        self.assertIn("from memory", seen[2][-1]["content"])
+        self.assertEqual([m["content"] for m in chat][1:], ["Shakespeare."])
+        seen, chat = self._run([search, "Yes.", "Sunny."])
+        self.assertIn("exit code 0", str(chat))
+
+    def test_an_editor_is_never_offered(self):
+        seen, chat = self._run(["[[SHELL:nano a.py]]", "[[SHELL:echo hi]]", "Done."])
+        self.assertIn("!nano a.py", seen[1][-1]["content"])
+        self.assertNotIn("nano", str(chat))
+        for command, needs in (("sudo vim /etc/fstab", True), ("cd x && nano y", True), ("htop", True), ("top", True),
+                               ("top -bn1 | head", False), ("echo nano", False), ("apt install -y nano", False),
+                               ("cat vi.txt", False), ("nmcli dev", False), ("top -o %MEM -b -n1", False)):
+            self.assertEqual(bool(kriti_os._NEEDS_KEYS.search(command)), needs, command)
+
+    def test_a_bare_command_that_saves_a_file_counts(self):
+        file = "cat > a.txt <<'END'\none\ntwo\nEND"
+        for reply in (file, f"```bash\n{file}\n```", file + "\n"):
+            self.assertEqual(kriti_os.split_actions(reply), ("", [("SHELL", file)]))
+        for reply in ("Use this:\n" + file, "cat > a.txt", "cat > a.txt <<END\nno end"):
+            self.assertEqual(kriti_os.split_actions(reply)[1], [])
 
     def test_she_never_ends_in_silence(self):
         for bad in ("[[crontab -l]]", "", "\n"):
