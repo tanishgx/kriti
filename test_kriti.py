@@ -1658,6 +1658,16 @@ class TestOsRequest(unittest.TestCase):
                   "mkdir pics", "cat mv.txt", "awk '{print}' f", "apt install x"):
             self.assertFalse(kriti_os._CHANGES.search(c), c)
 
+    def test_she_never_ends_in_silence(self):
+        for bad in ("[[crontab -l]]", "", "\n"):
+            seen, chat = self._run([bad, "[[SHELL:echo hi]]", "Done."])
+            self.assertEqual(len(seen), 3, bad)
+            self.assertIn("[[SHELL:the command]]", seen[1][-1]["content"])
+            self.assertEqual([m["role"] for m in chat], ["user", "assistant", "user", "assistant"])
+        seen, _ = self._run(["[[what]]", "[[what]]"])
+        self.assertEqual(len(seen), 2)
+        self.assertIn("another way", self.shown)
+
     def test_a_no_ends_the_request(self):
         seen, chat = self._run(["[[SHELL:rm -rf x]]", "[[SHELL:rm -rf x]]"], approve=False)
         self.assertEqual(len(seen), 1)

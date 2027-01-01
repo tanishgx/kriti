@@ -67,7 +67,7 @@ You also keep his tasks, quests and fund. He sees them in LIVE STATUS. Mark, add
 or change them only when his request is about them, and only by calling the action.
 Don't bring them up otherwise. They are a list for him; the computer doesn't do
 them. To have the computer run something regularly, add a line to its crontab:
-(crontab -l 2>/dev/null; echo "0 21 * * * tar czf ~/notes.tgz ~/notes") | crontab -
+[[SHELL:(crontab -l 2>/dev/null; echo "0 21 * * * tar czf ~/notes.tgz ~/notes") | crontab -]]
 
 How to work:
 - Do ONE action per reply. Its result comes back to you, then you do the next one
@@ -705,6 +705,7 @@ def request(state, text):
     fit(messages)
     worked, ok = None, True    # the last action, if it succeeded
     doubted = False            # whether she's having a second go at this step
+    silent = False             # whether her last reply had nothing to show or run
     for _ in range(MAX_STEPS):
         print(color("  kriti › ", "magenta"), end="", flush=True)
         out = ReplyPrinter()
@@ -723,6 +724,20 @@ def request(state, text):
                 kriti._run_pomodoro_session(p["minutes"], state)
         record.append({"role": "assistant", "content": reply.strip() or "(no reply)"})
         found = None if actions else state.pop("_web_results", None)
+        if not (actions or found or notes or pending or any(
+                line.strip() and not line.lstrip().startswith("[[") for line in rest.splitlines())):
+            if silent:
+                print(color("  I got stuck on that. Could you say it another way?", "yellow"))
+                break
+            silent = True
+            record.pop()
+            messages += [{"role": "assistant", "content": reply.strip() or "(no reply)"},
+                         {"role": "user", "content":
+                          "Nothing ran and I saw nothing: that isn't one of your actions. To run a command, "
+                          f"write [[SHELL:the command]] on one line. My request was: {text}"}]
+            fit(messages)
+            continue
+        silent = False
         if not actions and not found:
             break
 
