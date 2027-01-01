@@ -1676,11 +1676,12 @@ class TestOsRequest(unittest.TestCase):
         self.assertTrue(messages[1]["content"].startswith("3user"))    # to 3/4, so it's rarely needed
 
     def test_a_request_starts_with_what_was_read_ahead(self):
-        read = []
+        read, limits = [], []
         with patch.object(kriti_os, "run_shell", return_value=(0, "a b c")):
             _, chat = self._run(["[[SHELL:ls]]", "Three files."])
-        def ask(state, messages, offered, **_):
+        def ask(state, messages, offered, **options):
             read.append([dict(m) for m in messages])
+            limits.append(options.get("max_tokens"))
             return "Hi."
 
         def live(state, text, minute=itertools.count(10)):
@@ -1694,6 +1695,7 @@ class TestOsRequest(unittest.TestCase):
             kriti_os.read_ahead({})
             kriti_os.request({}, "and now?")
         ahead, real = read
+        self.assertEqual(limits, [1, None])    # else she writes a whole answer that nobody sees
         self.assertEqual(ahead[:-1], real[:-1])
         self.assertGreater(len(ahead[-1]["content"]), 100)
         self.assertTrue(real[-1]["content"].startswith(ahead[-1]["content"]))

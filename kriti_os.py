@@ -582,8 +582,8 @@ def prepare(state, text):
 TEMPERATURE = 0.2
 
 
-def ask_model(state, messages, offered, **options):
-    for last_try in (False, True):
+def ask_model(state, messages, offered, once=False, **options):
+    for last_try in (True,) if once else (False, True):
         try:
             # Thinking first is slow on a processor, and the steps are small ones.
             return kriti.call_kriti_stream(
@@ -609,8 +609,8 @@ def read_ahead(state):
         messages = [{"role": "system", "content": system}, *load_chat(),
                     {"role": "user", "content": status.partition(_NOW)[0]}]
         fit(messages)
-        stop = threading.Event()
-        ask_model(state, messages, offered, on_token=lambda _t: stop.set(), stop_event=stop)
+        # Once, as a second try says so, and that would land in the middle of his typing.
+        ask_model(state, messages, offered, once=True, max_tokens=1)
     except Exception:
         pass   # the next request reports what's wrong
 
