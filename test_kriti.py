@@ -12,6 +12,7 @@ Design principles:
 """
 
 import datetime
+import itertools
 import json
 import os
 import shutil
@@ -1293,6 +1294,17 @@ class TestOsActions(unittest.TestCase):
         rest, acts = kriti_os.split_actions(tag)
         self.assertEqual((rest, len(acts)), ("", 1))
 
+    def test_a_command_over_several_lines(self):
+        script = "cat > a.sh <<'EOL'\nif [[ -f x ]]\nthen echo 1; fi\nEOL"
+        rest, acts = kriti_os.split_actions(f"Sure.\n[[SHELL:{script}]]\nDone\n[[DONE:a]]")
+        self.assertEqual(acts, [("SHELL", script)])
+        self.assertEqual(rest, "Sure.\nDone\n[[DONE:a]]")
+        # Two in a row stay two, and one that never ends is not run.
+        self.assertEqual(kriti_os.split_actions("[[SHELL:a\nb]]\n[[SHELL:c]]")[1],
+                         [("SHELL", "a\nb"), ("SHELL", "c")])
+        self.assertEqual(kriti_os.split_actions("[[SHELL:a\nb\n[[DONE:x]]"),
+                         ("[[SHELL:a\nb\n[[DONE:x]]", []))
+
     def test_a_forgotten_bracket_still_counts_but_only_as_the_last_line(self):
         for reply in ("SHELL cat a.csv", "`SHELL: cat a.csv`", "Let me look.\nSHELL cat a.csv\n"):
             self.assertEqual(kriti_os.split_actions(reply)[1], [("SHELL", "cat a.csv")], reply)
@@ -1463,7 +1475,7 @@ class TestOsShell(unittest.TestCase):
 
 class TestOsRequest(unittest.TestCase):
 
-    def _run(self, replies, state=None, approve=True):
+    def _run(self, replies, state=None, approve=True, wrong=(False,)):
         """Drive request() with scripted model replies; returns the prompts it got and the saved chat."""
         seen, saved = [], []
 
@@ -1478,8 +1490,10 @@ class TestOsRequest(unittest.TestCase):
              patch.object(kriti, "_save_chat", side_effect=AssertionError), \
              patch.object(kriti, "save_state"), \
              patch.object(kriti, "load_whitelist", return_value={}), \
-             patch.object(kriti_os, "approve", return_value=approve), patch("builtins.print"):
+             patch.object(kriti_os, "looks_wrong", side_effect=itertools.chain(wrong, itertools.repeat(False))), \
+             patch.object(kriti_os, "approve", return_value=approve), patch("builtins.print") as shown:
             kriti_os.request(state or {"ollama_model": "m"}, "how many?")
+        self.shown = " ".join(str(c.args[0]) for c in shown.call_args_list if c.args)
         return seen, saved[-1]
 
     def test_result_goes_back_until_done(self):
@@ -1619,6 +1633,30 @@ class TestOsRequest(unittest.TestCase):
         self.assertEqual(kriti_os.just_before([]), "")
         self.assertEqual(kriti_os.just_before(history[:3]), "")
 
+    def test_a_doubtful_command_gets_a_second_go(self):
+        replies = ["[[SHELL:echo a > wrong]]", "[[SHELL:echo b > right]]", "Done."]
+        folder, before = tempfile.mkdtemp(), os.getcwd()
+        self.addCleanup(shutil.rmtree, folder)
+        self.addCleanup(os.chdir, before)
+        os.chdir(folder)
+        seen, chat = self._run(replies, wrong=(True,))
+        self.assertEqual(os.listdir("."), ["right"])
+        self.assertIn("NOT run", seen[1][-1]["content"])
+        self.assertNotIn("wrong", str(chat))           # he never saw it, so it's not kept
+        self.assertNotIn("isn't sure", self.shown)
+        # If she insists, he decides, with a warning.
+        self._run(["[[SHELL:echo a > again]]"] * 2 + ["Done."], wrong=(True, True))
+        self.assertIn("again", os.listdir("."))
+        self.assertIn("isn't sure", self.shown)
+
+    def test_which_commands_are_checked_again(self):
+        for c in ("mv a b", "cd x && rm y", "sudo cp a b", "find . -name x -delete", "sed -i s/a/b/ f",
+                  "echo a > f", "for f in *; do mv $f x; done", "ls | xargs rm", "truncate -s 0 f", "a\nrm b"):
+            self.assertTrue(kriti_os._CHANGES.search(c), c)
+        for c in ("ls -la", "grep rm f", "echo a >> f", "ls 2>/dev/null", "ls > /dev/null 2>&1", "sed s/a/b/ f",
+                  "mkdir pics", "cat mv.txt", "awk '{print}' f", "apt install x"):
+            self.assertFalse(kriti_os._CHANGES.search(c), c)
+
     def test_a_no_ends_the_request(self):
         seen, chat = self._run(["[[SHELL:rm -rf x]]", "[[SHELL:rm -rf x]]"], approve=False)
         self.assertEqual(len(seen), 1)
@@ -1674,6 +1712,11 @@ class TestOsReplyPrinter(unittest.TestCase):
 
     def test_collapses_blank_lines(self):
         self.assertEqual(self._show("a\n\n\n\nb\nc\n\n[[SHELL:ls]]\n\n"), "a\n\nb\nc\n")
+
+    def test_holds_back_a_command_over_several_lines(self):
+        self.assertEqual(self._show("Hi\n[[SHELL:cat <<E\nx", "\nE]", "]\nbye"), "Hi\nbye\n")
+        self.assertEqual(self._show("Hi\n[[SHELL:cat <<E\nx\nE]]"), "Hi\n")
+        self.assertIn("never closed", self._show("[[SHELL:cat\nnever closed\nx"))
 
     def test_keeps_ordinary_brackets_and_drops_escape_codes(self):
         self.assertEqual(self._show("[1] a\n[x", "] b \x1b[2J["), "[1] a\n[x] b [2J[\n")

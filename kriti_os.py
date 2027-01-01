@@ -54,7 +54,8 @@ You have full use of this computer through these actions:
 - OPENSKY clicks and types in a graphical app or on a website, on a hidden screen
   with a browser, text editor, calculator and file manager. It is slow, so use it
   only when a command can't do the job. Describe the whole task in one sentence,
-  with the website's address if there is one, exactly as he gave it.
+  with the website's address if there is one, exactly as he gave it. It can't save
+  files: have it tell you what it found, then write the file with SHELL.
 - REMIND shows him a message later. Use it whenever he wants to be reminded.
 The computer shows him each command and he approves or declines it there. So call
 the action right away. Never ask for permission in text, never say you can't, and
@@ -122,6 +123,8 @@ TOOLS += [kriti_tools._schema(n, d, [(a, "string", ad, True) for a, ad in args.i
 # A tag is one line, so a line break inside a command travels as this character.
 _NEWLINE = "\ue000"
 _TAG_LINE = re.compile(r"^\s*\[\[(SHELL|OPENSKY|REMIND|UNREMIND):(.*)\]\]\s*$")
+_TAG_START = re.compile(r"\s*\[\[[A-Z_]+:")
+_OURS_START = re.compile(r"\s*\[\[(SHELL|OPENSKY):")
 # Small models now and then write "SHELL ls -la" and forget the brackets.
 _BARE_LINE = re.compile(r"^\s*`*(SHELL|OPENSKY)[: ]\s*([^`]+?)`*\s*$")
 
@@ -138,10 +141,29 @@ def to_tag(name, args):
     return f"[[{name}:{'|'.join(v.strip() for v in values).replace(chr(10), _NEWLINE)}]]"
 
 
+def join_lines(reply):
+    """Put a tag that she wrote over several lines, such as a script, on one line. It
+    ends at the last "]]" before the next tag, as bash has lines ending in ]] too."""
+    lines, out = reply.splitlines(), []
+    while lines:
+        line = lines.pop(0)
+        if _OURS_START.match(line) and not line.rstrip().endswith("]]"):
+            end = 0
+            for i, later in enumerate(lines, 1):
+                if _TAG_START.match(later):
+                    break
+                if later.rstrip().endswith("]]"):
+                    end = i
+            line = _NEWLINE.join([line, *lines[:end]])
+            del lines[:end]
+        out.append(line)
+    return out
+
+
 def split_actions(reply):
     """Take our actions out of a reply. Returns (rest of the reply, [(name, payload)])."""
     rest, actions = [], []
-    for line in reply.splitlines():
+    for line in join_lines(reply):
         m = _TAG_LINE.match(line)
         if m and m.group(2).strip():
             actions.append((m.group(1), m.group(2).strip().replace(_NEWLINE, "\n")))
@@ -407,6 +429,7 @@ class ReplyPrinter:
         self.line = ""
         self.shown = 0
         self.breaks = 0     # line breaks not printed yet
+        self.held = ""      # the lines so far of a command that goes over several
 
     def _show(self):
         if self.line.lstrip().startswith("[["):
@@ -422,6 +445,12 @@ class ReplyPrinter:
     def __call__(self, token):
         for ch in printable(token):
             self.line += ch
+            if self.held or ch == "\n" and _OURS_START.match(self.line):
+                if ch == "\n":
+                    done = self.line.rstrip().endswith("]]")
+                    self.held = "" if done else self.held + self.line
+                    self.line, self.shown = "", 0
+                continue
             if ch != "\n" and "[[".startswith(self.line.lstrip()[:2]):
                 continue            # might still turn into a tag
             self._show()
@@ -429,7 +458,10 @@ class ReplyPrinter:
                 self.line, self.shown = "", 0
 
     def end(self):
-        self._show()
+        if self.held and not self.line.rstrip().endswith("]]"):
+            print(self.held + self.line, end="", flush=True)    # never closed, so not run
+        elif not self.held:
+            self._show()
         print()
 
 
@@ -623,6 +655,26 @@ def fit(messages):
         del messages[1]
 
 
+# Commands that move, change or delete files, so where a slip costs something.
+_CHANGES = re.compile(r"""(^|[;&|(\n]|\b(sudo|xargs|then|do|exec)\s)\s*
+    (mv|rm|rmdir|cp|dd|truncate|shred|rsync|tee|ln|chmod|chown|unlink)\b
+    | \bsed\b[^|;&\n]*\s-\w*i | -delete\b | (?<![>&\d])>(?!>|&|\s*/dev/null)""", re.X)
+
+
+def looks_wrong(state, messages, offered, command, text):
+    """Have her check a command before he sees it. Small models now and then pick the
+    wrong file, but notice it when asked: in a trial, 12 of 15 wrong commands were
+    found and 14 of 17 right ones passed. Asked within the same conversation, as
+    the model then only has to read the question."""
+    question = (f"Before that command runs, check it. My request was: {text}\nThe command: {command}\n"
+                "Does it touch only the files I meant, the right way round? It may be just one step "
+                "of several. Answer with one word, right or wrong.")
+    answer = ask_model(state, messages + [
+        {"role": "assistant", "content": f"[[SHELL:{command}]]"},
+        {"role": "user", "content": question}], offered)
+    return "wrong" in answer.strip()[:20].lower()
+
+
 def just_before(history):
     """The last exchange in short, to put next to a new request. The status is long,
     and without this small models no longer know what "it" is in "delete it"."""
@@ -648,6 +700,7 @@ def request(state, text):
 
     fit(messages)
     worked, ok = None, True    # the last action, if it succeeded
+    doubted = False            # whether she's having a second go at this step
     for _ in range(MAX_STEPS):
         print(color("  kriti › ", "magenta"), end="", flush=True)
         out = ReplyPrinter()
@@ -671,6 +724,25 @@ def request(state, text):
 
         # One at a time, so she sees each result before deciding what's next.
         action, payload = actions[0] if actions else ("WEB_SEARCH", "")
+        if (action == "SHELL" and actions[0] != worked and _CHANGES.search(payload)
+                and permitted(action, persona)):
+            print(color("  checking it…", "dim"), end="", flush=True)
+            wrong = looks_wrong(state, messages, offered, payload, text)
+            print("\r\033[K", end="")
+            if wrong and not doubted:
+                doubted = True
+                record.pop()    # he never saw it
+                messages += [
+                    {"role": "assistant", "content": reply.strip()},
+                    {"role": "user", "content":
+                     "It was NOT run. You checked it and found it wrong: it may be the wrong file, the "
+                     f"wrong way round, or too much. My request was: {text}\nCall the corrected command. "
+                     "If it was right after all, call it again as it was."}]
+                fit(messages)
+                continue
+            if wrong:
+                print(color("  Kriti isn't sure about this one. Read it carefully:", "yellow"))
+        doubted = False
         if found:
             result = kriti.untrusted_block("WEB SEARCH RESULTS",
                                            kriti.kriti_websearch.format_web_results(found))
