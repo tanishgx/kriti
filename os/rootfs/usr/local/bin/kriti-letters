@@ -1,0 +1,18 @@
+#!/bin/sh
+# The size of the letters on the screen. It stays like that after a restart.
+#   kriti-letters big      also: huge, normal
+# Without a word it sets the size chosen before, which the shell does when it starts.
+kept=${XDG_CONFIG_HOME:-$HOME/.config}/kriti-letters
+size=${1:-$(cat "$kept" 2>/dev/null)}
+case $size in
+  normal) font=Uni2-Terminus16 ;;
+  big)    font=Uni2-Terminus24x12 ;;
+  huge)   font=Uni2-Terminus32x16 ;;
+  "")     exit 0 ;;
+  *)      echo "Choose one: kriti-letters big, huge or normal"; exit 2 ;;
+esac
+setfont "$font" || { echo "The letters can't be changed here, only on the computer's own screen."; exit 1; }
+if [ -n "$1" ]; then
+  mkdir -p "$(dirname "$kept")" && echo "$size" > "$kept"
+  echo "The letters are $size now."
+fi

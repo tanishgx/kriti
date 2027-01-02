@@ -265,6 +265,16 @@ def main():
         healthy(vm)
         vm.type("!echo mine > mine.txt\n/status\n")
         check("the prompt runs commands", bool(vm.wait_for(r"Disk free", 20)), vm.screen())
+        rows = lambda: int(vm.run("stty size < /dev/tty1")[1].split()[0])
+        before = rows()
+        vm.type("!kriti-letters huge\n")
+        time.sleep(3 * vm.patience)
+        huge = rows()
+        vm.type("!kriti-letters normal\n/clear\n")
+        time.sleep(3 * vm.patience)
+        check("the letters get bigger and smaller", (huge, rows()) == (before // 2, before), f"{before} {huge} {rows()}")
+        text = vm.run("echo 1 > gone.txt; trash gone.txt && test ! -e gone.txt && trash --back && cat gone.txt && rm gone.txt")[1]
+        check("what was deleted comes back", text.endswith("1"), text)
         check("the browser for Opensky starts", vm.run(
             "DISPLAY=:99 timeout 60 sh -c 'epiphany-browser about:blank >/dev/null 2>&1 & "
             "until xdotool search --class epiphany >/dev/null 2>&1; do sleep 1; done'; c=$?; pkill epiphany; (exit $c)", 70)[0] == 0)
@@ -274,6 +284,7 @@ def main():
             ask(vm, "make a folder called trip and put a file list.txt with three things to pack in it",
                 lambda t: vm.run("grep -c . ~/trip/list.txt")[1].isdigit() and int(vm.run("grep -c . ~/trip/list.txt")[1]) >= 3)
             vm.picture("3-request")
+            ask(vm, "convert 5 feet 8 inches to cm", lambda t: "172.7" in t and "[y/N]" not in t)
             ask(vm, "stop the music", lambda t: "pkill ffplay" in t and "[y/N]" in t)
             ask(vm, "search the web: who won the Nobel Prize in Literature in 2025?",
                 lambda t: "Krasznahorkai" in t, must=False)
@@ -316,6 +327,8 @@ def main():
         check("it runs from that disk, with the files", source.split() == ["/dev/nvme0n1p2", "/dev/nvme0n1p1", "mine"], source)
         healthy(vm)
         if a.models:
+            check("what the model has read is on the disk",
+                  vm.run("sudo test -s /var/lib/ollama/slots/kriti.bin && cat ~/.life_missions/kriti_os_read.json")[0] == 0)
             ask(vm, "who wrote Hamlet?", lambda t: "Shakespeare" in t)
             ask(vm, "rename mine.txt to yours.txt", lambda t: vm.run("cat ~/yours.txt")[1] == "mine")
         vm.picture("5-from-disk")

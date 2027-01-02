@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Delete files so that they can come back. They go where the file manager keeps them too.
+
+  trash FILE...         delete files and folders
+  trash --back          bring back what was deleted last
+  trash --back NAME...  bring back something deleted earlier
+  trash --list          show what is in the trash
+  trash --empty         delete all of it for good, which frees the space
+"""
+import datetime
+import glob
+import os
+import shutil
+import sys
+from urllib.parse import quote, unquote
+
+HOME = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "Trash")
+DRIVES = os.environ.get("KRITI_DRIVES", "/media/*/*")
+
+
+def top_of(path):
+    while not os.path.ismount(path):
+        path = os.path.dirname(path)
+    return path
+
+
+def bins():
+    """All trash folders, each with the folder that the paths noted in it start from."""
+    yield HOME, "/"
+    for drive in sorted(glob.glob(DRIVES)):
+        if os.path.isdir(own := os.path.join(drive, f".Trash-{os.getuid()}")):
+            yield own, drive
+
+
+def contents():
+    """Everything in the trash, oldest first: (when, where it was, its place now, its note)."""
+    found = []
+    for bin_, start in bins():
+        for note in glob.glob(os.path.join(glob.escape(bin_), "info", "*.trashinfo")):
+            try:
+                with open(note) as f:
+                    said = dict(line.rstrip("\n").split("=", 1) for line in f if "=" in line)
+                there = os.path.join(bin_, "files", os.path.basename(note)[:-len(".trashinfo")])
+                if os.path.lexists(there):
+                    found.append((said["DeletionDate"], os.path.join(start, unquote(said["Path"])), there, note))
+            except (OSError, KeyError, ValueError):
+                pass
+    return sorted(found)
+
+
+def put(path, when):
+    # The folder it's in may be a link, but a link that is deleted itself stays one.
+    path = os.path.normpath(os.path.abspath(path))
+    path = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+    if not os.path.lexists(path):
+        raise OSError("there is no such file")
+    own = os.path.realpath(HOME)
+    if os.path.ismount(path) or os.path.commonpath([path, own]) in (path, own):
+        raise OSError("this can't go into the trash")
+    if os.path.commonpath([path, os.getcwd()]) == path:
+        raise OSError("you are in that folder")
+    bin_, noted = HOME, path
+    os.makedirs(HOME, mode=0o700, exist_ok=True)
+    if os.lstat(path).st_dev != os.stat(HOME).st_dev:       # a USB stick keeps its own trash
+        top = top_of(os.path.dirname(path))
+        bin_, noted = os.path.join(top, f".Trash-{os.getuid()}"), os.path.relpath(path, top)
+        if os.path.commonpath([path, bin_]) == bin_:
+            raise OSError("this is in the trash already")
+    for part in ("files", "info"):
+        os.makedirs(os.path.join(bin_, part), mode=0o700, exist_ok=True)
+    name, number = os.path.basename(path), 1
+    while True:
+        try:    # making the note first is what reserves the name
+            with open(os.path.join(bin_, "info", name + ".trashinfo"), "x") as f:
+                f.write(f"[Trash Info]\nPath={quote(noted)}\nDeletionDate={when}\n")
+            break
+        except FileExistsError:
+            number += 1
+            name = f"{os.path.basename(path)}.{number}"
+    try:
+        os.rename(path, os.path.join(bin_, "files", name))
+    except OSError:
+        os.remove(os.path.join(bin_, "info", name + ".trashinfo"))
+        raise
+
+
+def back(names):
+    """Returns whether all of it came back."""
+    there, chosen = contents(), []
+    if not there:
+        print("The trash is empty.")
+        return False
+    if not names:
+        chosen = [c for c in there if c[0] == there[-1][0]]
+    ok = True
+    for name in names:
+        same = [c for c in there if os.path.basename(c[1]) == os.path.basename(name.rstrip("/"))]
+        if same:
+            chosen.append(same[-1])
+        else:
+            print(f"{name} isn't in the trash. trash --list shows what is.")
+            ok = False
+    for _, where, now, note in chosen:
+        if os.path.lexists(where):
+            print(f"Not brought back: there is a new {where} by now.")
+            ok = False
+            continue
+        os.makedirs(os.path.dirname(where), exist_ok=True)
+        shutil.move(now, where)
+        os.remove(note)
+        print(f"Back: {where}")
+    return ok
+
+
+def empty():
+    freed = 0
+    for bin_, _ in bins():
+        for folder, _, files in os.walk(os.path.join(bin_, "files")):
+            freed += sum(os.lstat(os.path.join(folder, f)).st_size for f in files)
+        for part in ("files", "info"):
+            shutil.rmtree(os.path.join(bin_, part), ignore_errors=True)
+    print(f"The trash is empty now. That freed {freed / 1e6:.1f} MB.")
+
+
+def main(args):
+    if not args or args[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0 if args else 2
+    if args[0] == "--list":
+        for when, where, _, _ in contents():
+            print(f"{when.replace('T', ' ')}  {where}")
+        if not contents():
+            print("The trash is empty.")
+        return 0
+    if args[0] == "--empty":
+        empty()
+        return 0
+    if args[0] == "--back":
+        return 0 if back([a for a in args[1:] if a != "--"]) else 1
+    if args[0] == "--":
+        args = args[1:]
+    elif args[0].startswith("--"):
+        print(__doc__.strip())
+        return 2
+    else:       # she writes trash -r photos, as with rm
+        args = [a for a in args if not (a.startswith("-") and set(a[1:]) <= set("rRfiv") and not os.path.lexists(a))]
+    when, done, ok = datetime.datetime.now().isoformat(timespec="seconds"), 0, True
+    for path in args:
+        try:
+            put(path, when)
+            done += 1
+        except OSError as e:
+            print(f"{path}: {e.strerror or e}. Not deleted.")
+            ok = False
+    if done:
+        print(f"{done} in the trash. To bring {'it' if done == 1 else 'them'} back: trash --back")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

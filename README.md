@@ -161,6 +161,10 @@ You can keep using it from the stick, or type `/install` to copy it, with your f
 | `!command`, `!` | run a command yourself / open bash |
 | `/do TASK` | give a task straight to Opensky |
 | "remind me at 6pm to…" | she tells you then, or at the next start if the computer was off. `/reminders` lists them |
+| "set a timer for 10 minutes", "wake me up at 6:30" | the same, as a message with a beep |
+| "delete old.txt", then "bring it back" | she puts things into a trash, so they can come back. `!trash --empty` frees the space |
+| "how many days until 15 August?", "15% of 2340" | she calculates it exactly, without asking you |
+| "the letters are too small" | bigger letters on the screen, also after a restart: `!kriti-letters big`, `huge` or `normal` |
 | `/update` | get the newest Kriti from GitHub; your files, settings and models stay |
 | `/eject` | close USB sticks and memory cards before you take them out. They open by themselves when you plug them in, and she tells you where |
 | `/install` | copy this system to another disk, such as the one inside the computer |
@@ -170,7 +174,7 @@ You can keep using it from the stick, or type `/install` to copy it, with your f
 **How she does things** — with two main actions that exist only here, never in the scheduler, the wake word or the normal chat:
 
 - **SHELL** runs one bash command. You see the exact command and approve it, every time. Commands that delete things, use `sudo` or run a downloaded script get a red warning, but that only catches the usual ones, so do read them. Before she shows you a command that moves, changes or deletes files, she checks it against your request once more, and tells you if she isn't sure. She reads and searches the web this way too, with the text browser `w3m`. She searches only for things that change, such as news or the weather, and answers the rest from memory. A web search is shown to you first, like a command: nothing you type leaves the computer unless you allow it. (Kriti's chat screen on the Mac does search by itself, see below.)
-- **OPENSKY** uses [Opensky](https://github.com/saadkamal/opensky) for graphical apps and websites. It works on a hidden virtual screen, since there's no desktop, and before it clicks or types it says where and asks you for a code. Small vision models misread screens and can say they're done when they aren't, so check results that matter. It's slow without a graphics card: on a 4-core machine, about 25 seconds for each new screen it looks at. Shell commands take 10–15 seconds a step, so Kriti prefers them. On 16 GB the two models take turns in memory, which adds about half a minute after an Opensky task.
+- **OPENSKY** uses [Opensky](https://github.com/saadkamal/opensky) for graphical apps and websites. It works on a hidden virtual screen, since there's no desktop, and before it clicks or types it says where and asks you for a code. Small vision models misread screens and can say they're done when they aren't, so check results that matter. It's slow without a graphics card: on a 4-core machine, about 25 seconds for each new screen it looks at. Shell commands take 10–15 seconds a step, so Kriti prefers them. What the model has read of her instructions is kept on the disk (about 120 MB), so it needn't read them again after each start. On 16 GB the two models take turns in memory, which adds about half a minute after an Opensky task.
 
 **Offline** — `gemma4` thinks and `qwen3-vl:4b-instruct` sees, both on your processor. The kernel blocks the model service from every address except this computer (`IPAddressDeny` in `os/rootfs/etc/systemd/system/ollama.service`). The computer itself can still go online, for updates or Opensky's browser: use a cable, or `!nmtui` for Wi-Fi. To add a model later, run `!sudo kriti-model NAME`.
 
@@ -346,6 +350,7 @@ kriti_websearch.py       # DuckDuckGo search, gating, citation formatting
 kriti_wakeword.py        # always-on wake-word listener (openWakeWord)
 kriti_os.py              # the Kriti OS shell: SHELL and OPENSKY actions, approvals
 kriti_reminders.py       # reminders for the Kriti OS shell
+kriti_calc.py            # exact sums for the Kriti OS shell
 os/                      # builds the bootable image (Dockerfile, services, scripts)
 ```
 

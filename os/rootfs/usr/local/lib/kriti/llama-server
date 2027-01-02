@@ -6,4 +6,10 @@
 case " $* " in
   *" --image-min-tokens "*) set -- "$@" --image-min-tokens 64 ;;
 esac
+# Lets the shell keep what the model has read on the disk, see learn() in kriti_os.py.
+slots=${HOME:-/nowhere}/slots
+case " $* " in
+  *" --slot-save-path "*) ;;
+  *) if mkdir -p "$slots" 2>/dev/null && [ -w "$slots" ]; then set -- "$@" --slot-save-path "$slots/"; fi ;;
+esac
 exec "${KRITI_LLAMA_SERVER:-/run/kriti-ollama/llama-server}" "$@"

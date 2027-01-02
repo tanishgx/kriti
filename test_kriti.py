@@ -18,6 +18,7 @@ import io
 import itertools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1178,6 +1179,7 @@ class TestAvatar(unittest.TestCase):
 # Kriti OS shell (kriti_os.py)
 # ═════════════════════════════════════════════════════════════════════════════
 import kriti_drives  # noqa: E402
+import kriti_calc
 import kriti_os      # noqa: E402
 import kriti_tools   # noqa: E402
 
@@ -1629,6 +1631,7 @@ class TestOsRequest(unittest.TestCase):
              patch.object(kriti, "save_state"), \
              patch.object(kriti, "load_whitelist", return_value={}), \
              patch.object(kriti_os, "looks_wrong", side_effect=itertools.chain(wrong, itertools.repeat(False))), \
+             patch.object(kriti_os, "loaded", return_value=True), \
              patch.object(kriti_os, "approve", return_value=approve), patch("builtins.print") as shown:
             kriti_os.request(state or {"ollama_model": "m"}, "how many?")
         self.shown = " ".join(str(c.args[0]) for c in shown.call_args_list if c.args)
@@ -1640,6 +1643,46 @@ class TestOsRequest(unittest.TestCase):
         self.assertIn("four4", seen[1][-1]["content"])
         self.assertIn("<<<UNTRUSTED COMMAND RESULT", seen[1][-1]["content"])
         self.assertIn("There are 4.", chat[-1]["content"])
+
+    def test_sums_are_done_at_once_and_exactly(self):
+        with patch.object(kriti_os, "approve", side_effect=AssertionError):
+            seen, chat = self._run(["[[CALC:(5*12+8)*2.54]]", "That's 172.72 cm."], approve=False)
+            self.assertIn("(5*12+8)*2.54 = 172.72", seen[1][-1]["content"])
+            self.assertNotIn("UNTRUSTED", seen[1][-1]["content"])
+            seen, _ = self._run(["[[CALC:2340 + 15%]]", "[[CALC:2340 * 1.15]]", "2691"])
+        self.assertIn("write * 1.15", seen[1][-1]["content"])
+        self.assertIn("= 2691", seen[2][-1]["content"])
+
+    def test_a_timer_does_not_block_the_shell(self):
+        with patch.object(kriti, "_run_pomodoro_session", side_effect=AssertionError), \
+             patch.object(kriti_os, "remind", return_value=("set", True)) as remind:
+            self._run(["Go.\n[[START_POMODORO:25]]"])
+        self.assertEqual(remind.call_args.args, ("REMIND", "25m|The 25 minutes are over"))
+
+    def test_a_missing_program_is_explained(self):
+        seen, _ = self._run(["[[SHELL:sips-of-a-mac x.png]]", "Sorry."])
+        self.assertIn("runs Ubuntu", seen[1][-1]["content"])
+        self.assertIn("convert", seen[1][-1]["content"])
+
+    def test_a_doubt_after_the_work_is_done_may_end_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            steps = [f"[[SHELL:touch {d}/a; mv {d}/a {d}/b]]", f"[[SHELL:mv {d}/b {d}/c]]", "Done."]
+            seen, _ = self._run(steps, wrong=(False, True))
+            self.assertEqual(os.listdir(d), ["b"])
+            self.assertIn("call nothing and tell me the outcome", seen[2][-1]["content"])
+            seen, _ = self._run([steps[0], "ok"], wrong=(True,))
+            self.assertNotIn("call nothing", seen[1][-1]["content"])
+
+    def test_the_examples_she_copies_are_right(self):
+        """Every command in her instructions is a whole line for bash, and every sum works."""
+        found = re.findall(r"\[\[(SHELL|CALC):(.+?)\]\](?!\])", kriti_os.PROMPT)
+        self.assertGreater(len(found), 20)
+        for action, text in found:
+            if action == "CALC":
+                kriti_calc.calc(text)
+            else:
+                self.assertEqual(subprocess.run(["bash", "-n", "-c", text], capture_output=True).stderr, b"", text)
+                self.assertEqual(kriti_os.split_actions(f"[[SHELL:{text}]]")[1], [("SHELL", text)])
 
     def test_system_prompt_stays_the_same_between_requests(self):
         """The live status changes every minute; in the system prompt it would
@@ -1724,7 +1767,8 @@ class TestOsRequest(unittest.TestCase):
         with patch.object(kriti_os, "ask_model", side_effect=ask), patch.object(kriti, "save_state"), \
              patch.object(kriti, "build_turn_system_prompt", side_effect=live), \
              patch.object(kriti_os, "load_chat", return_value=chat), patch.object(kriti_os, "save_chat"), \
-             patch.object(kriti_os, "loaded", side_effect=[False, True]), \
+             patch.object(kriti_os, "loaded", side_effect=[False, True, True]), \
+             patch.object(kriti_os, "model_file", side_effect=OSError), \
              contextlib.redirect_stdout(io.StringIO()):
             kriti_os.read_ahead({})
             kriti_os.request({}, "and now?")
@@ -2035,6 +2079,112 @@ class TestOsRequest(unittest.TestCase):
         state = {"ollama_model": "m", "locked_days": {kriti.today_key(): True}}
         seen, _ = self._run(["[[SHELL:echo hi]]", "Done."], state)
         self.assertEqual(len(seen), 2)
+
+
+class TestCalc(unittest.TestCase):
+
+    def test_sums(self):
+        day = datetime.date(2027, 1, 2)
+        for text, result in {
+                "(5*12+8)*2.54": "172.72", "15% of 2340": "351", "2,350 / 4": "587.5", "1,50,000*0.085": "12750",
+                "2027-08-15 - today": "225 days", "today + 45": "2027-02-16, a Tuesday", "today + 1": "2027-01-03, a Sunday",
+                "17:30 - 9:15": "8 h 15 min", "max(1,200)": "200", "0.1+0.2": "0.3", "2^10": "1024",
+                "₹1,275 × 3": "3825", "Rs 450 + Rs 120": "570", "(98.6-32)*5/9 =": "37", "17 % 5": "2"}.items():
+            self.assertEqual(kriti_calc.calc(text, day), result, text)
+
+    def test_what_is_no_sum_is_refused_and_never_run(self):
+        for text in ("__import__('os').system('id')", "(lambda:1)()", "open('x')", "'a'*9", "[1]*9", "x+1", "1/0", "",
+                     "9**9**9", "2340 + 15%", "2027-02-30 - today", "1e400", "today*2", "1+", "("*200 + "1" + ")"*200,
+                     "().__class__", "sqrt(-1)", "max()"):
+            with self.assertRaises(ValueError, msg=text):
+                kriti_calc.calc(text)
+
+
+class TestTrash(unittest.TestCase):
+
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        os.makedirs(self.dir + "/w/photos")
+        for name in ("a b.txt", "c.txt", "photos/d.jpg"):
+            with open(f"{self.dir}/w/{name}", "w") as f:
+                f.write(name)
+
+    def _trash(self, *args):
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "os/rootfs/usr/local/bin/trash")
+        r = subprocess.run([sys.executable, script, *args], cwd=self.dir + "/w", capture_output=True, text=True,
+                           env={**os.environ, "XDG_DATA_HOME": self.dir + "/data", "KRITI_DRIVES": self.dir + "/none/*"})
+        self.assertEqual(r.stderr, "")
+        return r.returncode, r.stdout
+
+    def _there(self):
+        return sorted(os.listdir(self.dir + "/w"))
+
+    def test_what_was_deleted_last_comes_back(self):
+        self._trash("c.txt")
+        time.sleep(1.1)
+        self.assertEqual(self._trash("-rf", "a b.txt", "photos/")[0], 0)
+        self.assertEqual(self._there(), [])
+        self._trash("--back")
+        self.assertEqual(self._there(), ["a b.txt", "photos"])
+        self.assertTrue(os.path.exists(self.dir + "/w/photos/d.jpg"))
+        self._trash("--back", "c.txt")
+        self.assertIn("c.txt", self._there())
+
+    def test_it_never_overwrites_a_newer_file(self):
+        self._trash("c.txt")
+        with open(self.dir + "/w/c.txt", "w") as f:
+            f.write("new")
+        self.assertEqual(self._trash("--back")[0], 1)
+        with open(self.dir + "/w/c.txt") as f:
+            self.assertEqual(f.read(), "new")
+
+    def test_it_refuses_what_rm_would_refuse(self):
+        for path in (".", "..", "/", "../data", "nothing.txt"):
+            self.assertEqual(self._trash(path)[0], 1, path)
+        self.assertEqual(len(self._there()), 3)
+
+    def test_emptying_it_is_for_good(self):
+        self._trash("c.txt")
+        self._trash("--empty")
+        self.assertEqual(self._trash("--back"), (1, "The trash is empty.\n"))
+        self.assertTrue(kriti_os.warnings("trash --empty"))
+        self.assertFalse(kriti_os.warnings("trash c.txt"))
+
+
+class TestLearning(unittest.TestCase):
+    """What the model has read is kept on the disk, and only used if nothing has changed."""
+
+    def _learn(self, system, free=10 * 1024 ** 3, server=True, restores=True):
+        calls = []
+
+        def post(url, **k):
+            calls.append(url.rpartition("/")[2])
+            return MagicMock(ok=restores or "restore" not in url)
+        with patch.object(kriti_os, "READ_FILE", self.dir + "/read.json"), \
+             patch.object(kriti_os, "model_file", return_value="/blob"), \
+             patch.object(kriti_os, "slots", return_value="http://h/slots/0" if server else None), \
+             patch.object(kriti_os.shutil, "disk_usage", return_value=MagicMock(free=free)), \
+             patch.object(kriti_os.requests, "get", return_value=MagicMock(json=lambda: {"version": "1"})), \
+             patch.object(kriti_os.requests, "post", side_effect=post), \
+             patch.object(kriti_os, "ask_model", side_effect=lambda *a, **k: calls.append("read")):
+            kriti_os.learn({"ollama_model": "m"}, system, [])
+        return calls[1:]
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+
+    def test_it_is_written_once_and_then_read_back(self):
+        self.assertEqual(self._learn("A"), ["read", "0?action=save"])
+        self.assertEqual(self._learn("A"), ["0?action=restore", "read"])
+        self.assertEqual(self._learn("B"), ["read", "0?action=save"])     # other instructions
+        self.assertEqual(self._learn("A"), ["read", "0?action=save"])
+        self.assertEqual(self._learn("A", restores=False), ["0?action=restore", "read", "0?action=save"])
+
+    def test_it_does_without(self):
+        self.assertEqual(self._learn("A", free=1024), ["read"])
+        self.assertEqual(self._learn("A", server=False), ["read"])
 
 
 class TestConsoleOutput(unittest.TestCase):
