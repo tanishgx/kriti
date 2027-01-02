@@ -161,9 +161,12 @@ function placed({ label, ...step }, before) {
   if (step.action !== "type") return [step];
   const { x, y, ...type } = step;
   const click = { action: "click", x, y, effect: "none" };
+  // Ctrl+L leads to the address bar, which is at the top. Text for the page mustn't go there.
   const there =
     before &&
-    (repeats([before], [click]) || (before.action === "press" && !/enter|escape/.test(before.text)));
+    (repeats([before], [click]) ||
+      (before.action === "press" &&
+        !(/enter|escape/.test(before.text) || (/\+l$/.test(before.text) && y > 70))));
   return there ? [type] : [click, type];
 }
 

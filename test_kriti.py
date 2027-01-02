@@ -19,6 +19,7 @@ import itertools
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -1436,6 +1437,35 @@ class TestOsActions(unittest.TestCase):
             self.assertFalse(ok)
             self.assertIn("can't be reached", text)
             popen.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_opensky_types_where_the_text_belongs(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "os/rootfs/usr/local/bin/kriti-opensky")
+        with open(path, encoding="utf-8") as f:
+            source = f.read()
+        rules = source[source.index("const wording"):source.index("// Small models often don't see")]
+        # Opensky's own: the same actions in nearly the same places
+        script = """const repeats = ([a], [b]) => a.action === b.action && Math.abs(a.x - b.x) <= 25 && Math.abs(a.y - b.y) <= 25;
+        """ + rules + """
+        const type = { action: "type", text: "lamp", label: "Search", x: 200, y: 190, effect: "none" };
+        const after = (before, step = type) => placed(step, before).map((s) => s.action + (s.label ?? "")).join();
+        const hit = (text) => ({ action: "press", text });
+        console.log(JSON.stringify([
+          after(), after({ action: "click", x: 205, y: 195 }), after({ action: "click", x: 205, y: 400 }),
+          after(hit("tab")), after(hit("primary+a")), after(hit("enter")),
+          after(hit("primary+l")), after(hit("primary+l"), { ...type, y: 36 }),
+          after(undefined, { action: "click", label: "Go", x: 1, y: 2 }),
+        ]));
+        console.log(JSON.stringify(["press Save and press on the Join button", "press Enter", "Press the tab key",
+          "press ctrl+a", "press page down", "press 7"].map((t) => t.replace(press, "click "))));
+        """
+        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        steps, requests = map(json.loads, out.stdout.splitlines())
+        self.assertEqual(steps, ["click,type", "type", "click,type", "type", "type", "click,type",
+                                 "click,type", "type", "click"])
+        self.assertEqual(requests, ["click Save and click the Join button", "press Enter", "Press the tab key",
+                                    "press ctrl+a", "press page down", "press 7"])
 
     def test_to_tag_rejects_bad_arguments_and_passes_others_on(self):
         for args in (None, {}, {"command": 3}, {"command": "  "}):
