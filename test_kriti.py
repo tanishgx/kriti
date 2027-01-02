@@ -1270,10 +1270,20 @@ class TestModelStopped(unittest.TestCase):
 
     def test_says_what_to_do(self):
         r = types.SimpleNamespace(status_code=500)
-        with patch.object(kriti_os, "request", side_effect=kriti_os.requests.HTTPError("500 url", response=r)), \
-             patch("builtins.print") as shown:
-            self.assertTrue(kriti_os.handle("hello", {}))
-        self.assertIn("memory ran out", str(shown.call_args_list))
+        error = kriti_os.requests.HTTPError("500 url", response=r)
+        for there, says in ((False, "memory ran out"), (True, "say it another way")):
+            with patch.object(kriti_os, "request", side_effect=error), patch.object(kriti_os, "loaded", return_value=there), \
+                 patch("builtins.print") as shown:
+                self.assertTrue(kriti_os.handle("hello", {}))
+            self.assertIn(says, str(shown.call_args_list))
+
+    def test_tries_an_unreadable_action_again_without_a_word(self):
+        error = kriti_os.requests.HTTPError("500 url", response=types.SimpleNamespace(status_code=500))
+        for there, lines in ((True, 0), (False, 1)):
+            with patch.object(kriti, "call_kriti_stream", side_effect=[error, "ok"]), \
+                 patch.object(kriti_os, "loaded", return_value=there), patch("builtins.print") as shown:
+                self.assertEqual(kriti_os.ask_model({"ollama_model": "m"}, [], []), "ok")
+            self.assertEqual(shown.call_count, lines)
 
 
 class TestFolders(unittest.TestCase):
@@ -1710,6 +1720,8 @@ class TestOsRequest(unittest.TestCase):
         self.assertIn("call the action for it now", seen[2][-1]["content"])
         self.assertEqual(len(seen), 4)
         self.assertNotIn("I need to create", str(chat))
+        seen, _ = self._run(["I can, but I need to know how many hours you have.", "[[SHELL:true]]", "I chose two hours a day."])
+        self.assertIn("Choose sensible details yourself", seen[1][-1]["content"])
         for reply in ("Your files are safe.", "I will remind you at six.", "You need to create it yourself."):
             self.assertEqual(len(self._run([reply])[0]), 1, reply)
         self.assertEqual(len(self._run(["I'll look for it.", "I'll look for it."])[0]), 2)

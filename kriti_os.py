@@ -88,6 +88,7 @@ Free the space for good: [[SHELL:trash --empty]]
 Pictures: [[SHELL:convert a.png -resize 50% small.png]] To stay under a size in kB:
 [[SHELL:convert a.png -define jpeg:extent=300kb small.jpg]] Sound and video: ffmpeg.
 Text of a PDF: [[SHELL:pdftotext -layout a.pdf -]] Make one: [[SHELL:kriti-pdf a.txt]]
+Its pages as pictures: [[SHELL:pdftoppm -png a.pdf page]]
 Sort a .csv file, whose first line is a heading and must stay first:
 [[SHELL:(head -1 a.csv; tail -n +2 a.csv | sort) > sorted.csv]]
 Download: [[SHELL:wget https://example.org/a.pdf]]
@@ -96,7 +97,8 @@ Errors of this computer: [[SHELL:sudo journalctl -b -p err --no-pager | tail -30
 Size of the letters on the screen: [[SHELL:kriti-letters big]] or huge or normal
 Get the newest version of you: [[SHELL:sudo kriti-update]]
 Restart: [[SHELL:systemctl reboot]] Shut down: [[SHELL:systemctl poweroff]]
-No printer and no Bluetooth is set up. Two things he does himself: to change his own
+This computer has no printer and no Bluetooth: if he wants one of them, tell him that,
+without an action. Two things he does himself: to change his own
 password he types !passwd, to lock the screen /lock
 The computer shows him each command and he approves or declines it there. So call
 the action right away. Never ask for permission in text, never say you can't, and
@@ -119,10 +121,14 @@ How to work:
 - Look at a file (head) before you calculate with it or change it. Don't guess what
   is in it. If a result looks odd, such as a total of 0, check it.
 - Let commands sort, count and add up (sort, head, wc, awk). Don't compare a long
-  list yourself. Biggest file: find . -type f -printf '%s %p\\n' | sort -n | tail -1
+  list yourself. A table of sums:
+  for i in $(seq 10); do echo "$i x 3 = $((i*3))"; done > three.txt
+- Count only what he means: ls | grep -ciE '\\.(jpe?g|png)$'
+  Biggest file: find . -type f -printf '%s %p\\n' | sort -n | tail -1
 - Answer in the language he writes in, always in Latin letters.
 - "It", "that" or "them" is what the last messages were about. Don't ask which one
   he means if they show it: he sees each command before it runs.
+- Don't ask him for details. Choose sensible ones yourself, do it, and say what you chose.
 - Answer general knowledge, advice and explanations yourself, without an action. If he asks you to write something, write it as your answer. Save it only if he says so.
 - Only for what changes, such as news, weather or prices, look on the web. If that
   fails, say so, and say what you do know.
@@ -688,10 +694,12 @@ def ask_model(state, messages, offered, once=False, **options):
                 state["ollama_model"], print_output=False, tool_mode="hybrid", tools=offered,
                 to_tag=to_tag, think=False, timeout=600, temperature=TEMPERATURE, **options)
         except requests.HTTPError as e:
-            # A server error means the model died, usually because memory ran out.
+            # A server error means the model died, usually because memory ran out. Or that it
+            # wrote an action in a form that Ollama can't read, and then it's still there.
             if last_try or e.response is None or e.response.status_code < 500:
                 raise
-            print(color("the model stopped, starting it again…", "dim"))
+            if not still_there(state):
+                print(color("the model stopped, starting it again…", "dim"))
 
 
 _reading = None   # the thread of read_ahead(), once started
@@ -772,6 +780,13 @@ def wake(state, system, offered):
             learn(state, system, offered)
     except Exception:
         pass       # the request itself reports what's wrong
+
+
+def still_there(state):
+    try:
+        return loaded(state)
+    except (requests.RequestException, ValueError):
+        return False
 
 
 def read_ahead(state):
@@ -1035,6 +1050,10 @@ _PROMISE = re.compile(r"(?:^|[.!?,:]\s+|\b(?:so|and|but) )(?:I(?:'ll| will| need
                       r"try|run|search|use|read|open|calculate|install|delete|remove|rename|sort|start)\b", re.I | re.M)
 
 
+_ASKS_BACK = re.compile(r"\b(?:need to know|need (?:some )?more (?:information|details)|(?:can|could) you (?:please )?"
+                        r"(?:tell me|specify|provide)|please (?:tell me|specify|provide))\b", re.I)
+
+
 def just_before(history):
     """The last exchange in short, to put next to a new request. The status is long,
     and without this small models no longer know what "it" is in "delete it"."""
@@ -1133,14 +1152,17 @@ def request(state, text):
         silent = False
         nothing = bool(web and not found)      # the search failed, most likely offline
         if not actions and not found and (not nothing or gave_up):
-            if nudged or notes or pending or not _PROMISE.search(rest):
+            asks = _ASKS_BACK.search(rest)
+            if nudged or notes or pending or not (asks or _PROMISE.search(rest)):
                 break
             nudged = True
             record.pop()
             messages += [{"role": "assistant", "content": reply.strip()},
                          {"role": "user", "content":
-                          "Nothing has run for that yet. If something is left to do, call the action for it "
-                          f"now. If not, tell me the outcome. My request was: {text}"}]
+                          ("Choose sensible details yourself, do it now, and say what you chose. Ask again "
+                           "only if a wrong guess would do harm." if asks else
+                           "Nothing has run for that yet. If something is left to do, call the action for it "
+                           "now. If not, tell me the outcome.") + f" My request was: {text}"}]
             fit(messages)
             continue
         gave_up = nothing
@@ -1366,7 +1388,9 @@ def handle(line, state):
         except requests.exceptions.ConnectionError:
             print("\n" + model_status(state))
         except requests.HTTPError as e:
-            if e.response is not None and e.response.status_code >= 500:
+            if e.response is not None and e.response.status_code >= 500 and still_there(state):
+                print(color("\n  I got stuck on that. Could you say it another way?", "yellow"))
+            elif e.response is not None and e.response.status_code >= 500:
                 print(color("\n  ✗ The model stopped twice, most likely because memory ran out.\n"
                             "  Close other programs (!htop shows them), or type /reboot.", "red"))
             else:
