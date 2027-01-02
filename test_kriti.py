@@ -1792,13 +1792,28 @@ class TestOsRequest(unittest.TestCase):
                 self.assertEqual(len(seen), 2)
                 self.assertIn("declined", chat[-1]["content"])
 
+    def test_a_full_stop_after_a_command_does_no_harm(self):
+        for reply, runs in (("[[SHELL:ls]].", "ls"), ("Sure.\n[[SHELL:ls -la]]`", "ls -la"),
+                            ("[[SHELL:cat > a <<'E'\nx\nE]].", "cat > a <<'E'\nx\nE"),
+                            ("[[SHELL:[[ -f a ]] && ls]]", "[[ -f a ]] && ls")):
+            with patch.object(kriti_os, "run_shell", return_value=(0, "")) as shell:
+                self._run([reply, "Done.", "Done."])
+            self.assertEqual(shell.call_args_list[0].args[0], runs, reply)
+
+    def test_a_question_is_no_web_address(self):
+        for command, search in (('w3m -dump "who wrote Hamlet"', True), ('w3m -dump "https://example.org"', False),
+                                ("w3m -dump https://a.org | grep 'a b'", False), ("w3m -dump notes.html", False)):
+            self.assertEqual(bool(kriti_os._SEARCH.search(command)), search, command)
+
     def test_web_search_is_offered_only_when_it_is_on(self):
         for on in (True, False):
             with patch.object(kriti, "_PERSONAS_AVAILABLE", False), \
                  patch.object(kriti, "build_turn_system_prompt", return_value=("", False)), \
                  patch.object(kriti.kriti_websearch, "load_config", return_value={"enabled": on}):
-                offered = kriti_os.prepare({}, "hi")[4]
+                system, *_, offered = kriti_os.prepare({}, "hi")
             self.assertEqual("WEB_SEARCH" in {t["function"]["name"] for t in offered}, on)
+            # If it is off, she hears how to search by hand.
+            self.assertEqual("lite.duckduckgo" in system, not on)
 
     def test_she_gets_the_names_around_her(self):
         folder, before = tempfile.mkdtemp(), os.getcwd()
@@ -1951,6 +1966,10 @@ class TestOsRequest(unittest.TestCase):
                 ("rm my file.txt.bak 2", "rm 'my file.txt.bak 2'"),
                 ("cp photos/day one.jpg ./my file.txt", "cp 'photos/day one.jpg' './my file.txt'"),
                 ("cat Asha's list.txt", """cat 'Asha'"'"'s list.txt'"""),
+                ("mv 'my file.txt' my new plan.txt", "mv 'my file.txt' 'my new plan.txt'"),
+                ("mv my file.txt my new plan.txt", "mv 'my file.txt' 'my new plan.txt'"),
+                ("cp -n photos/a.jpg day two.jpg", None),      # no such photo, so who knows
+                ("mv summer photos new", None), ("mv nothere x y", None),
                 ('echo "I like summer trip a lot" > x', None), ("rm summer\\ trip", None),
                 ("echo \"it's\"; rm my file.txt", "echo \"it's\"; rm 'my file.txt'"),
                 ("ls xa b", None), ("cat > n <<'END'\nsummer trip\nEND", None)):

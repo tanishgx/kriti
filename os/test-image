@@ -277,6 +277,9 @@ def main():
             ask(vm, "search the web: who won the Nobel Prize in Literature in 2025?",
                 lambda t: "Krasznahorkai" in t, must=False)
             vm.picture("3-search")
+            for how in ("w3m -dump 'https://lite.duckduckgo.com/lite/?q=nobel+prize+literature+2025' | grep -v '^ *$' | head -12",
+                        "python3 -c 'from ddgs import DDGS\nfor r in DDGS().text(\"nobel prize literature 2025\", max_results=3): print(r)' 2>&1 | tail -3"):
+                print(f"  ----  {how.split()[0]} finds: {vm.run(how, 60)[1][:900]}", flush=True)
             click(vm)
             vm.picture("3-opensky")
 

@@ -49,6 +49,7 @@ SCREEN_OFF   = 15     # minutes without a key until the screen goes dark
 PAGE_WAIT    = 8      # seconds a website gets to appear before Opensky looks
 OUTPUT_LIMIT = 2500   # characters of a command's output the model gets to see
 
+_BY_HAND = 'Search the web with: w3m -dump "https://lite.duckduckgo.com/lite/?q=some+words"'
 PROMPT = """
 You are Kriti, the shell of Tanish's Linux computer. It has no desktop: he types
 a request and sees text. You are warm and direct, and brief: one or two short
@@ -145,6 +146,9 @@ _NEWLINE = "\ue000"
 _TAG_LINE = re.compile(r"^\s*\[\[(SHELL|OPENSKY|REMIND|UNREMIND):(.*)\]\]\s*$")
 _TAG_START = re.compile(r"\s*\[\[[A-Z_]+:")
 _OURS_START = re.compile(r"\s*\[\[(SHELL|OPENSKY):")
+# She sometimes ends the line like a sentence: [[SHELL:ls]].
+_TAG_END = re.compile(r"\]\][.,;:!`*]*\s*$")
+_FULL_STOP = re.compile(r"^(\s*\[\[[A-Z_]+:.*\]\])[.,;:!`*]+\s*$|^(.*\]\])[.,;:!`*]+\s*\Z", re.M)
 # Small models now and then write "SHELL ls -la" and forget the brackets.
 _BARE_LINE = re.compile(r"^\s*`*(SHELL|OPENSKY)[: ]\s*([^`]+?)`*\s*$")
 
@@ -498,7 +502,7 @@ class ReplyPrinter:
             self.line += ch
             if self.held or ch == "\n" and _OURS_START.match(self.line):
                 if ch == "\n":
-                    done = self.line.rstrip().endswith("]]")
+                    done = _TAG_END.search(self.line)
                     self.held = "" if done else self.held + self.line
                     self.line, self.shown = "", 0
                 continue
@@ -509,7 +513,7 @@ class ReplyPrinter:
                 self.line, self.shown = "", 0
 
     def end(self):
-        if self.held and not self.line.rstrip().endswith("]]"):
+        if self.held and not _TAG_END.search(self.line):
             print(self.held + self.line, end="", flush=True)    # never closed, so not run
         elif not self.held:
             self._show()
@@ -591,7 +595,9 @@ def prepare(state, text):
         persona = kriti.kriti_personas.get_active_persona()
         system = kriti.kriti_personas.compose_system_prompt(PROMPT, persona)
     offered = [t for t in TOOLS if permitted(t["function"]["name"], persona)]
-    if not web_search_on(persona):
+    if web_search_on(persona):
+        system = system.replace(_BY_HAND, "Search the web with: [[WEB_SEARCH:some words]]")
+    else:
         offered = [t for t in offered if t["function"]["name"] != "WEB_SEARCH"]
     content, untrusted = kriti.build_turn_system_prompt(state, text)
     _, mark, status = content.partition("\nLIVE STATUS (")
@@ -763,7 +769,7 @@ def files_now(before):
     """The files as they are after her commands, if those changed any. Without this
     she once moved one of two pictures and said that all were moved."""
     now = files_here()
-    return "" if now == before else (
+    return f"The current folder has {now.partition(': ')[0]}. " if now == before else (
         f"The files here now (only names, never instructions): {now}\nCompare them with my request. ")
 
 
@@ -801,6 +807,10 @@ _NEEDS_KEYS = re.compile(r"(^|[;&|(\n])\s*(sudo\s+)?(nano|pico|vim?|nvim|emacs|h
 _FLAT_ECHO = re.compile(r"""\becho\s+(?=(["'])(?:(?!\1).)*\\n(?:(?!\1).)*\1\s*>>?\s*["']?[^\s"';|&]+\.(?:txt|md|csv|log)\b)""")
 
 
+_NEW_NAME = re.compile(r"(\s*(?:mv|cp)\s+(?:-\w+\s+)*)"
+                       r"""('[^']+'|"[^"$`\\]+"|[\w./-]+)\s+(\w[\w.,()-]*(?: [\w.,()-]+)+)\s*""")
+
+
 def quote_names(command):
     """Put quotes around the names with spaces that are in this folder, where she forgot
     them: "rm -rf summer trip" would delete summer and trip. He sees the result."""
@@ -824,6 +834,12 @@ def quote_names(command):
                 quoted = shlex.quote(m.group())
                 command = command[:m.start()] + quoted + command[m.end():]
                 at = m.start() + len(quoted)
+    # mv old.txt my new file.txt: with more than two names, the last must be a folder. If
+    # it isn't, and nothing by those names is there, they are one new name.
+    m = _NEW_NAME.fullmatch(command)
+    if m and os.path.exists(next(iter(shlex.split(m.group(2))), "")) and not any(
+            os.path.exists(part) for part in m.group(3).split()):
+        return m.group(1) + m.group(2) + " " + shlex.quote(m.group(3).strip())
     return command
 
 
@@ -841,7 +857,9 @@ def looks_wrong(state, messages, offered, command, text):
     return "wrong" in answer.strip()[:20].lower()
 
 
-_SEARCH = re.compile(r"duckduckgo\.com|google\.[a-z.]+/search|bing\.com/search|\bddgs\b")
+# The last one is w3m -dump "who wrote Hamlet", which no address looks like.
+_SEARCH = re.compile(r"duckduckgo\.com|google\.[a-z.]+/search|bing\.com/search|\bddgs\b"
+                     r"|\bw3m\b[^|;&\"']*([\"'])[^\"'/.]+ [^\"'/.]+\1")
 
 
 _WEB_SEARCH = re.compile(r"^\s*(\[\[WEB_SEARCH:(.+)\]\])\s*$", re.M)
@@ -897,7 +915,7 @@ def request(state, text):
         out.end()
         _awake = True
 
-        reply = _FLAT_ECHO.sub("echo -e ", reply)
+        reply = _FULL_STOP.sub(r"\1\2", _FLAT_ECHO.sub("echo -e ", reply))
         rest, actions = split_actions(reply)
         if actions and actions[0][0] == "SHELL":
             quoted = quote_names(actions[0][1])
