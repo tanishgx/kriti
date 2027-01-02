@@ -28,6 +28,10 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 ReadWritePaths=/var/lib/ollama
+# Pictures at their real size, see /usr/local/lib/kriti/llama-server. Only this service
+# sees it in place of Ollama's own file. Without it ("-"), Ollama works as it always does.
+BindReadOnlyPaths=-/usr/lib/ollama:/run/kriti-ollama
+BindReadOnlyPaths=-/usr/local/lib/kriti/llama-server:/usr/lib/ollama/llama-server
 
 [Install]
 WantedBy=multi-user.target

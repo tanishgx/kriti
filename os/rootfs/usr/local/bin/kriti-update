@@ -20,7 +20,7 @@ install_from() {
   cp -r --remove-destination --no-preserve=ownership "$1/os/rootfs/usr" /
   cp -r --remove-destination --no-preserve=ownership "$1/os/rootfs/etc/systemd" /etc/
   chmod 755 /usr/local/bin/kriti* /usr/local/lib/kriti/firstboot
-  for f in font bootfiles; do [ ! -f /usr/local/lib/kriti/$f ] || chmod 755 /usr/local/lib/kriti/$f; done
+  for f in font bootfiles llama-server; do [ ! -f /usr/local/lib/kriti/$f ] || chmod 755 /usr/local/lib/kriti/$f; done
   /usr/lib/x86_64-linux-gnu/glib-2.0/glib-compile-schemas /usr/share/glib-2.0/schemas
   rm -rf $here; mv $here.new $here
   systemctl daemon-reload

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Stands in front of Ollama's model server, see ollama.service. Ollama has every picture
+# for the vision model enlarged to at least 1024 tokens. Opensky's screen has 768 as it
+# is. Measured with 20 things to click and 24 to read, the model does as well without the
+# enlarging, and looks at a screen in two thirds of the time. The last number counts.
+case " $* " in
+  *" --image-min-tokens "*) set -- "$@" --image-min-tokens 64 ;;
+esac
+exec "${KRITI_LLAMA_SERVER:-/run/kriti-ollama/llama-server}" "$@"

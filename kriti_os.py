@@ -365,6 +365,8 @@ def open_page(task):
         return task
     # The whole request tends to get passed on, and then Opensky looks for a way to
     # save a file in the browser instead of answering with what it found.
+    # With the address in it, it tends to open the page once more.
+    task = task.replace(m.group(), "the page that is open")
     note = ("\n(The page is already open in the browser on the screen. If I ask to know or save "
             "something from it, answer with it in words as soon as the screen shows it. Writing it "
             "to a file isn't your part.)")
@@ -538,6 +540,10 @@ def has_battery():
         return True     # can't tell, so say nothing about it
 
 
+def plural(n, what):
+    return f"{n} {what}" + "s" * (n != 1)
+
+
 def files_here(most=40, inside=8):
     """The names in the current folder and one level down, on one line. Without them
     small models guess: "mv *.jpg" when the pictures are in photos/."""
@@ -547,8 +553,8 @@ def files_here(most=40, inside=8):
                 found = sorted((e.name, e.is_dir()) for e in itertools.islice(entries, 2000)
                                if not e.name.startswith("."))
         except OSError:
-            return [], False
-        return found[:limit], len(found) > limit
+            return [], []
+        return found[:limit], found
 
     def show(name):
         # Names with spaces as they must be in a command, since she copies what she sees.
@@ -556,15 +562,20 @@ def files_here(most=40, inside=8):
         return name if " " not in name else f'"{name}"' if "'" in name else f"'{name}'"
 
     shown = []
-    here, more = names(".", most)
+    here, all_here = names(".", most)
     for name, is_folder in here:
         if is_folder:
-            sub, more_sub = names(name, inside)
-            sub = [show(n) + "/" * d for n, d in sub] + ["…"] * more_sub
+            sub, all_sub = names(name, inside)
+            sub = [show(n) + "/" * d for n, d in sub] + ["…"] * (len(all_sub) > inside)
             shown.append(f"{show(name)}/ ({', '.join(sub) or 'empty'})")
         else:
             shown.append(show(name))
-    return " ".join("; ".join(shown + ["…"] * more).split())[:2000] or "empty"
+    if not shown:
+        return "empty"
+    # She miscounts when she has to count them herself.
+    folders = sum(is_folder for _, is_folder in all_here)
+    count = f"{plural(len(all_here) - folders, 'file')}, {plural(folders, 'folder')}: "
+    return count + " ".join("; ".join(shown + ["…"] * (len(all_here) > most)).split())[:2000]
 
 
 def prepare(state, text):

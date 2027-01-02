@@ -1424,6 +1424,8 @@ class TestOsActions(unittest.TestCase):
             self.assertEqual(popen.call_args[0][0], ["xdg-open", "https://example.org/a?b=1"])
             self.assertIn("already open", task)
             self.assertIn("isn't your part", task)
+            self.assertIn("On the page that is open, read the heading.", task)
+            self.assertNotIn("example.org", task)       # or it opens the page again
             popen.reset_mock()
             with patch("subprocess.call", return_value=0):      # still open: don't reload it
                 self.assertIn("already open", kriti_os.open_page("on https://example.org/a?b=1 go on"))
@@ -1777,7 +1779,8 @@ class TestOsRequest(unittest.TestCase):
         os.makedirs("my trip")
         for name in ("my trip/day one.jpg", "Asha's list.txt"):
             open(name, "w").close()
-        self.assertEqual(kriti_os.files_here(), """"Asha's list.txt"; 'my trip'/ ('day one.jpg')""")
+        self.assertEqual(kriti_os.files_here(),
+                         """1 file, 1 folder: "Asha's list.txt"; 'my trip'/ ('day one.jpg')""")
         shutil.rmtree("my trip")
         os.remove("Asha's list.txt")
         os.makedirs("photos/deep")
@@ -1785,6 +1788,7 @@ class TestOsRequest(unittest.TestCase):
         for name in ("photos/a.jpg", ".hidden", "b.txt", "bad\nname\x1b[2J"):
             open(name, "w").close()
         got = kriti_os.files_here()
+        self.assertTrue(got.startswith("2 files, 2 folders: "), got)
         self.assertIn("photos/ (a.jpg, deep/); ", got + "; ")
         self.assertIn("none/ (empty)", got)
         self.assertNotIn("hidden", got)
@@ -1794,7 +1798,8 @@ class TestOsRequest(unittest.TestCase):
             open(f"photos/{i}", "w").close()
             open(f"{i:03}" + "x" * 200, "w").close()
         got = kriti_os.files_here()
-        self.assertLessEqual(len(got), 2000)
+        self.assertLess(len(got), 2050)
+        self.assertTrue(got.startswith("102 files, 2 folders: "), got[:40])
         self.assertIn("000x", got)
         self.assertNotIn("099x", got)
 

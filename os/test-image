@@ -158,6 +158,9 @@ def healthy(vm):
     _, rule = vm.run("systemctl show ollama -p IPAddressDeny -p IPAddressAllow")
     check("the model service may only talk to this computer",
           "IPAddressDeny=0.0.0.0/0 ::/0" in rule or "IPAddressDeny=::/0 0.0.0.0/0" in rule, rule)
+    _, text = vm.run("sudo nsenter -m -t $(systemctl show -P MainPID ollama) sh -c "
+                     "'head -c 2 /usr/lib/ollama/llama-server; head -c 4 /run/kriti-ollama/llama-server | tail -c 3'")
+    check("the model service sees pictures at their real size", text == "#!ELF", text)
     code, text = vm.run("readlink /etc/kernel/postinst.d/zz-kriti && sudo /usr/local/lib/kriti/bootfiles")
     check("new kernels reach the boot partition", code == 0, text)
 
@@ -165,8 +168,9 @@ def healthy(vm):
 DONE = r"\n~[^\n›]*›$"      # his prompt is back. With "kriti ›" she's still at it.
 
 
-def ask(vm, request, done, answers=("y",) * 8, seconds=240):
-    """Type a request, approve what she asks, and check the outcome."""
+def ask(vm, request, done, answers=("y",) * 8, seconds=240, must=True):
+    """Type a request, approve what she asks, and check the outcome. If it depends on
+    somebody else's server, it isn't a must, and only gets reported."""
     vm.type("/new\n/clear\n")
     time.sleep(2)
     vm.type(request + "\n")
@@ -179,24 +183,28 @@ def ask(vm, request, done, answers=("y",) * 8, seconds=240):
         vm.type(answer + "\n")
         time.sleep(2)
     text = vm.screen()
-    check(f"request ({time.time() - started:.0f} s): {request}", done(text), text)
+    name = f"request ({time.time() - started:.0f} s): {request}"
+    if must or done(text):
+        return check(name, done(text), text)
+    print(f"  ----  {name}\n" + text, flush=True)
 
 
 PAGE = """<html><head><title>Lantern Club</title></head><body style="font:28px sans-serif;margin:40px">
 <h1>Lantern Club</h1><p>Next meeting: Thursday 18:30, Room 12.</p>
+<p>Your name <input id=n style="font-size:28px"></p>
 <button style="font-size:32px;padding:20px 60px"
- onclick="document.getElementById(\'o\').textContent=\'The door code is \'+(4400+71)">Show door code</button>
+ onclick="document.getElementById(\'o\').textContent=document.getElementById(\'n\').value==\'Meera\'?\'The door code is \'+(4400+71):\'Who are you?\'">Show door code</button>
 <p id=o></p></body></html>"""
 
 
 def click(vm, seconds=900):
-    """Have Opensky press a button on a website of this computer's own, and say what it
-    reveals. It wants the number it shows typed before each click."""
+    """Have Opensky fill in a field on a website of this computer's own, press a button, and
+    say what it reveals. It wants the number it shows typed before each click."""
     vm.run(f"mkdir -p /tmp/site && cat > /tmp/site/index.html <<'END'\n{PAGE}\nEND\n"
            "(setsid python3 -m http.server -b 127.0.0.1 -d /tmp/site 8123 >/dev/null 2>&1 &)")
     vm.type("/new\n/clear\n")
     time.sleep(2)
-    vm.type("/do on http://127.0.0.1:8123 click Show door code and read out the door code\n")
+    vm.type("/do on http://127.0.0.1:8123 enter my name Meera, press Show door code and read out the door code\n")
     started, typed = time.time(), []
     time.sleep(2)
     while time.time() < started + seconds * vm.patience:
@@ -209,8 +217,8 @@ def click(vm, seconds=900):
             vm.type(asked[-1] + "\n")
         time.sleep(1)
     text = vm.screen()
-    check(f"Opensky presses a button on a website ({time.time() - started:.0f} s, {len(typed)} approvals)",
-          "4471" in text and bool(typed), text)
+    check(f"Opensky fills in a form on a website ({time.time() - started:.0f} s, {len(typed)} approvals)",
+          "4471" in text and len(typed) >= 2, text)
     vm.run("pkill -f 'http.server -b 127.0.0.1'; pkill epiphany")
 
 
@@ -266,6 +274,9 @@ def main():
             ask(vm, "make a folder called trip and put a file list.txt with three things to pack in it",
                 lambda t: vm.run("grep -c . ~/trip/list.txt")[1].isdigit() and int(vm.run("grep -c . ~/trip/list.txt")[1]) >= 3)
             vm.picture("3-request")
+            ask(vm, "search the web: who won the Nobel Prize in Literature in 2025?",
+                lambda t: "Krasznahorkai" in t, must=False)
+            vm.picture("3-search")
             click(vm)
             vm.picture("3-opensky")
 

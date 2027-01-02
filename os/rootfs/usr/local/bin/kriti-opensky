@@ -1,9 +1,14 @@
 #!/usr/bin/env node
-// Runs Opensky's own CLI on Kriti OS's hidden display, with five differences:
-// only the local Ollama provider exists, typing also works when the person
-// answers on the computer's own text console, the pointer goes to a click's
-// target before the approval instead of after it, it doesn't click the same
-// thing over and over, and the model may take longer to answer.
+// Runs Opensky's own CLI on Kriti OS's hidden display, with these differences:
+// - only the local Ollama provider exists
+// - typing also works when the person answers on the computer's own text console
+// - the pointer goes to a click's target before the approval, not after it
+// - it doesn't click the same thing over and over
+// - the model and the person may take longer to answer
+// - the model is held to complete steps, and says what it clicks on, which the
+//   person is shown: nobody can see this display
+// - before typing, it clicks where the text belongs
+// - the instructions fit what this model can do and what is on the screen
 //
 // Opensky refuses to type if the window in front could be the terminal that
 // asked for approval. It can only rule that out for SSH. A text console or a
@@ -18,6 +23,15 @@ const root = process.env.OPENSKY_HOME || "/opt/opensky";
 // look at the screen can take longer. Node itself gives up after five.
 const { timeout } = AbortSignal;
 AbortSignal.timeout = (ms) => timeout.call(AbortSignal, ms === 120000 ? 290000 : ms);
+
+// It gives up the whole task if nobody answers within 24 seconds. Here a step can
+// take a minute, and nobody keeps watching.
+const MINUTES = 10;
+const { setTimeout: later } = globalThis;
+globalThis.setTimeout = Object.defineProperties(
+  (run, ms, ...rest) => later(run, ms === 24000 ? MINUTES * 60000 : ms, ...rest),
+  Object.getOwnPropertyDescriptors(later),
+);
 
 // Opensky refuses to click if the target looks different from when it asked.
 // Buttons light up under the pointer, so on most websites its own move there
@@ -37,7 +51,121 @@ target.bindTarget = async (steps, screen, options) => {
 };
 const { main, providers } = require(root + "/app/headless/cli");
 const { safeToType } = require(root + "/app/headless/remote");
-const { repeats } = require(root + "/app/commands");
+const { terminalApprover, openTerminal, printable } = require(root + "/app/headless/approve");
+const { repeats, tool } = require(root + "/app/commands");
+
+// Opensky lets a model on Ollama leave out what a step needs, and small ones do: of 20
+// clicks, 4 came without a height. So hold it to an answer or one complete step, as
+// Opensky does with its own model server. With this, and the label before the place, 17
+// of 20 clicks were right instead of 12.
+const text = (pattern) => ({ type: "string", pattern });
+const at = { type: "integer", minimum: 0, maximum: 1000 };
+const key =
+  "enter|tab|escape|space|backspace|delete|up|down|left|right|home|end|pageup|pagedown|[a-z0-9]";
+const place = { label: text('^[^\\[\\]{}<>="\\\\]{1,60}$'), x: at, y: at };
+const step = (actions, needs) => ({
+  type: "object",
+  properties: {
+    action: { type: "string", enum: actions },
+    ...needs,
+    effect: tool.parameters.properties.steps.items.properties.effect,
+  },
+  required: ["action", ...Object.keys(needs), "effect"],
+  additionalProperties: false,
+});
+const steps = {
+  type: "array",
+  items: {
+    anyOf: [
+      step(["click", "double_click", "right_click"], place),
+      step(["type"], { text: { type: "string", minLength: 1 }, ...place }),
+      step(["press"], { text: text(`^((primary|ctrl|alt|shift)\\+)?(${key})$`) }),
+      step(["open"], {
+        text: { type: "string", enum: ["browser", "files", "calculator", "textedit"] },
+      }),
+      step(["scroll"], { dy: { type: "integer", minimum: -1500, maximum: 1500 } }),
+      step(["wait"], {}),
+    ],
+  },
+};
+const reply = (answer, steps) => ({
+  type: "object",
+  properties: { answer, steps },
+  required: ["answer", "steps"],
+  additionalProperties: false,
+});
+const complete = {
+  anyOf: [
+    reply({ type: "string", enum: [""] }, { ...steps, minItems: 1, maxItems: 1 }),
+    reply({ type: "string", minLength: 1 }, { ...steps, maxItems: 0 }),
+  ],
+};
+
+// Ask with that label, and with a sound, since a step takes long enough to look away.
+let label = "";
+const ask = terminalApprover({
+  open() {
+    const terminal = openTerminal();
+    return (
+      terminal && {
+        ...terminal,
+        write: (text) =>
+          terminal.write(
+            "\x07" +
+              text.replace(/^(  (?:\w+ )?click) (at .*)$/m, (all, what, where) =>
+                label ? `${what} on what it calls "${label}", ${where}` : all,
+              ),
+          ),
+      }
+    );
+  },
+});
+const approve = (...args) =>
+  ask(...args).catch((e) => {
+    throw Error(e.message.replace("24 seconds", MINUTES + " minutes"));
+  });
+
+// Opensky's instructions are written for large models and for a whole desktop. This one
+// took "For a website, … press primary+l" literally, and never used a website's own
+// search. Of 11 first steps in forms and searches, 9 were right with these, 7 before.
+// Of the 20 clicks, all of them.
+const wording = [
+  ["such as down, enter, primary+l or primary+c", "such as down, enter or primary+c"],
+  [
+    /Use box or line with .*? saves a WebM in Videos\. /,
+    "To enter text on a page, type it, with label, x and y of the field it belongs in. " +
+      "Press enter afterwards to search or send. Buttons and links are clicked, not pressed. ",
+  ],
+];
+const onPage = [
+  "For a website, open browser, press primary+l, type its address and press enter. ",
+  "The website is already open. ",
+];
+// "Press Continue" had it press Enter. What isn't a key is there to be clicked.
+const keys =
+  "enter|return|tab|esc|escape|space|backspace|del|delete|insert|up|down|left|right|home|end|" +
+  "page|arrow|f\\d+|ctrl|control|cmd|alt|shift|primary|[a-z0-9]|any";
+const press = new RegExp(`\\bpress (?!(?:the |on )?(?:${keys})\\b)(?:on )?`, "gi");
+
+function fitting([system, ...rest], request) {
+  // kriti_os.py opens the page a request names and says so in these words.
+  const changes = request.includes("The page is already open") ? [onPage, ...wording] : wording;
+  const content = changes.reduce((all, [from, to]) => all.replace(from, to), system.content);
+  return [{ ...system, content }, ...rest];
+}
+
+// Asked to fill in a form, the model typed without clicking into the field first, and
+// the text went nowhere. So it has to say where the text belongs, and a click there goes
+// first, unless the step before went there already. Both are one approval.
+function placed({ label, ...step }, before) {
+  if (step.action !== "type") return [step];
+  const { x, y, ...type } = step;
+  const click = { action: "click", x, y, effect: "none" };
+  const there =
+    before &&
+    (repeats([before], [click]) || (before.action === "press" && !/enter|escape/.test(before.text)));
+  return there ? [type] : [click, type];
+}
 
 // Small models often don't see that they're finished and repeat their last step.
 // Opensky stops that for its own model server, but not for Ollama's. So when the
@@ -59,17 +187,25 @@ class Watched extends providers.ollama.Client() {
   }
   ask(text, ...rest) {
     this.ran = [];
-    this.request_ = text;
-    return super.ask(text, ...rest);
+    this.request_ = text.replace(press, "click ");
+    return super.ask(this.request_, ...rest);
   }
   async complete(messages, point, signal, options) {
-    const content = await super.complete(messages, point, signal, options);
     const image = messages.at(-1)?.images;
-    if (point || options?.textOnly || !image) return content;
+    if (point || options?.textOnly || options?.schema || !image)
+      return super.complete(messages, point, signal, options);
+    let content = await super.complete(fitting(messages, this.request_), point, signal, {
+      ...options,
+      schema: complete,
+    });
     let steps;
     try {
-      ({ steps } = JSON.parse(content));
-      if (!steps.length) return content;
+      const said = JSON.parse(content);
+      if (!said.steps.length) return content;
+      // Opensky doesn't know the label.
+      label = printable(said.steps[0].label ?? "");
+      steps = placed(said.steps[0], this.ran.at(-1)?.at(-1));
+      content = JSON.stringify({ ...said, steps });
       // Tab or Page Down a few times can be what was asked for.
       const most = steps.some((s) => /click|^(type|open)$/.test(s.action)) ? 1 : 5;
       const last = this.ran.slice(-most);
@@ -126,5 +262,6 @@ function onConsole() {
 main({
   argv: ["--provider", "ollama", ...process.argv.slice(2)],
   providers: { ollama: { ...providers.ollama, Client: () => Watched } },
+  approve,
   remote: async (...args) => onConsole() || safeToType(...args),
 }).then((code) => process.stdout.write("", () => process.exit(code)));
