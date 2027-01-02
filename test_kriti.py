@@ -2285,6 +2285,13 @@ class TestLearning(unittest.TestCase):
         self.assertEqual(self._learn("A"), ["read", "0?action=save"])
         self.assertEqual(self._learn("A", restores=False), ["0?action=restore", "read", "0?action=save"])
 
+    def test_it_says_so_when_the_model_has_to_wake_up(self):
+        for there, learned in ((True, 0), (False, 1)):
+            with patch.object(kriti_os, "loaded", return_value=there), patch.object(kriti_os, "learn") as learn, \
+                 patch("builtins.print") as shown:
+                kriti_os.wake({}, "A", [])
+            self.assertEqual((learn.call_count, shown.call_count), (learned, learned))
+
     def test_it_does_without(self):
         self.assertEqual(self._learn("A", free=1024), ["read"])
         self.assertEqual(self._learn("A", server=False), ["read"])

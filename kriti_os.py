@@ -777,6 +777,7 @@ def wake(state, system, offered):
     """The model leaves memory after half an hour, and while Opensky works."""
     try:
         if not loaded(state):
+            print(color("  waking up the model…", "dim"))
             learn(state, system, offered)
     except Exception:
         pass       # the request itself reports what's wrong
@@ -1087,9 +1088,9 @@ def request(state, text):
     before = files_here()
     for _ in range(MAX_STEPS):
         current_folder()
+        wake(state, system, offered)
         print(color("  kriti › ", "magenta"), end="", flush=True)
         out = ReplyPrinter()
-        wake(state, system, offered)
         reply = ask_model(state, messages, offered, on_token=out)
         out.end()
         _awake = True
