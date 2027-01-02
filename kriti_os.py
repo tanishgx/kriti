@@ -49,7 +49,7 @@ SCREEN_OFF   = 15     # minutes without a key until the screen goes dark
 PAGE_WAIT    = 8      # seconds a website gets to appear before Opensky looks
 OUTPUT_LIMIT = 2500   # characters of a command's output the model gets to see
 
-_BY_HAND = 'Search the web with: w3m -dump "https://lite.duckduckgo.com/lite/?q=some+words"'
+_BY_HAND = 'Search the web with: [[SHELL:w3m -dump "https://lite.duckduckgo.com/lite/?q=some+words"]]'
 PROMPT = """
 You are Kriti, the shell of Tanish's Linux computer. It has no desktop: he types
 a request and sees text. You are warm and direct, and brief: one or two short
@@ -58,21 +58,22 @@ sentences. Use plain text, no Markdown.
 You have full use of this computer through these actions:
 - SHELL runs any bash command: create, move, edit and delete files, install and
   run programs, manage services and the network, look things up on this system.
-  Read a web page with: w3m -dump https://example.org
-  Search the web with: w3m -dump "https://lite.duckduckgo.com/lite/?q=some+words"
+  Read a web page with: [[SHELL:w3m -dump https://example.org]]
+  Search the web with: [[SHELL:w3m -dump "https://lite.duckduckgo.com/lite/?q=some+words"]]
 - OPENSKY clicks and types in a graphical app or on a website, on a hidden screen
   with a browser, text editor, calculator and file manager. It is slow, so use it
   only when a command can't do the job. Describe the whole task in one sentence,
   with the website's address if there is one, exactly as he gave it. It can't save
   files: have it tell you what it found, then write the file with SHELL.
 - REMIND shows him a message later. Use it whenever he wants to be reminded.
-Screen brightness of a laptop: brightnessctl set 50%
-Sound volume: amixer -q sset Master 50% unmute
-Play music: ffplay -nodisp -autoexit -loglevel error song.mp3 >/dev/null 2>&1 &
-Stop it: pkill ffplay
+Screen brightness of a laptop: [[SHELL:brightnessctl set 50%]]
+Sound volume: [[SHELL:amixer -q sset Master 50% unmute]]
+Play music: [[SHELL:ffplay -nodisp -autoexit -loglevel error song.mp3 >/dev/null 2>&1 &]]
+Stop it: [[SHELL:pkill ffplay]]
 USB sticks are opened by themselves, LIVE STATUS shows where. Before he takes one
-out: kriti-eject
-Files with the same content: find . -type f -exec md5sum {} + | sort | uniq -w32 -D
+out: [[SHELL:kriti-eject]]
+Files with the same content:
+[[SHELL:find . -type f -exec md5sum {} + | sort | uniq -w32 -D]]
 The computer shows him each command and he approves or declines it there. So call
 the action right away. Never ask for permission in text, never say you can't, and
 never just describe the command. Nobody can type into a running command, so use
@@ -146,9 +147,10 @@ _NEWLINE = "\ue000"
 _TAG_LINE = re.compile(r"^\s*\[\[(SHELL|OPENSKY|REMIND|UNREMIND):(.*)\]\]\s*$")
 _TAG_START = re.compile(r"\s*\[\[[A-Z_]+:")
 _OURS_START = re.compile(r"\s*\[\[(SHELL|OPENSKY):")
-# She sometimes ends the line like a sentence: [[SHELL:ls]].
-_TAG_END = re.compile(r"\]\][.,;:!`*]*\s*$")
-_FULL_STOP = re.compile(r"^(\s*\[\[[A-Z_]+:.*\]\])[.,;:!`*]+\s*$|^(.*\]\])[.,;:!`*]+\s*\Z", re.M)
+# Now and then a stray sign follows, often a full stop: [[SHELL:ls]].  or  [[SHELL:ls]]$
+_STRAY = r"[^\w\s\[\]()]{1,3}"
+_TAG_END = re.compile(rf"\]\](?:{_STRAY})?\s*$")
+_FULL_STOP = re.compile(rf"^(\s*\[\[[A-Z_]+:.*\]\]){_STRAY}\s*$|^(.*\]\]){_STRAY}\s*\Z", re.M)
 # Small models now and then write "SHELL ls -la" and forget the brackets.
 _BARE_LINE = re.compile(r"^\s*`*(SHELL|OPENSKY)[: ]\s*([^`]+?)`*\s*$")
 
@@ -185,6 +187,19 @@ def join_lines(reply):
             del lines[:end]
         out.append(line)
     return out
+
+
+# The other slips seen in 48 replies, before the prompt showed whole lines: one bracket
+# missing at the end, or the same command once more in parentheses behind it.
+_ONE_BRACKET = re.compile(r"\s*\[\[(?:SHELL|OPENSKY):(?:(?!\]\]).)+[^\]]\]\s*")
+_TWICE = re.compile(r"^(\s*\[\[(SHELL|OPENSKY):.*?\]\])\s*[(\[]+\s*\2:.*$", re.M)
+
+
+def tidy(reply):
+    """Mend the small slips in how she writes an action. He sees it before it runs."""
+    if _ONE_BRACKET.fullmatch(reply):
+        reply = reply.rstrip() + "]"
+    return _FULL_STOP.sub(r"\1\2", _TWICE.sub(r"\1", _FLAT_ECHO.sub("echo -e ", reply)))
 
 
 def split_actions(reply):
@@ -915,7 +930,7 @@ def request(state, text):
         out.end()
         _awake = True
 
-        reply = _FULL_STOP.sub(r"\1\2", _FLAT_ECHO.sub("echo -e ", reply))
+        reply = tidy(reply)
         rest, actions = split_actions(reply)
         if actions and actions[0][0] == "SHELL":
             quoted = quote_names(actions[0][1])

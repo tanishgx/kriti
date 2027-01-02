@@ -1792,8 +1792,9 @@ class TestOsRequest(unittest.TestCase):
                 self.assertEqual(len(seen), 2)
                 self.assertIn("declined", chat[-1]["content"])
 
-    def test_a_full_stop_after_a_command_does_no_harm(self):
-        for reply, runs in (("[[SHELL:ls]].", "ls"), ("Sure.\n[[SHELL:ls -la]]`", "ls -la"),
+    def test_small_slips_in_writing_a_command_do_no_harm(self):
+        for reply, runs in (("[[SHELL:ls -la]", "ls -la"), ('[[SHELL:echo "a"]](SHELL:echo "a")', 'echo "a"'),
+                            ("[[SHELL:ls]].", "ls"), ('[[SHELL:echo "a"]]$', 'echo "a"'), ("Sure.\n[[SHELL:ls -la]]`", "ls -la"),
                             ("[[SHELL:cat > a <<'E'\nx\nE]].", "cat > a <<'E'\nx\nE"),
                             ("[[SHELL:[[ -f a ]] && ls]]", "[[ -f a ]] && ls")):
             with patch.object(kriti_os, "run_shell", return_value=(0, "")) as shell:
@@ -2068,6 +2069,7 @@ class TestOsReplyPrinter(unittest.TestCase):
     def test_holds_back_a_command_over_several_lines(self):
         self.assertEqual(self._show("Hi\n[[SHELL:cat <<E\nx", "\nE]", "]\nbye"), "Hi\nbye\n")
         self.assertEqual(self._show("Hi\n[[SHELL:cat <<E\nx\nE]]"), "Hi\n")
+        self.assertEqual(self._show("Hi\n[[SHELL:ls]].\nbye"), "Hi\nbye\n")
         self.assertIn("never closed", self._show("[[SHELL:cat\nnever closed\nx"))
 
     def test_keeps_ordinary_brackets_and_drops_escape_codes(self):

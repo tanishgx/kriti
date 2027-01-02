@@ -184,7 +184,7 @@ def ask(vm, request, done, answers=("y",) * 8, seconds=240, must=True):
         time.sleep(2)
     text = vm.screen()
     name = f"request ({time.time() - started:.0f} s): {request}"
-    if must or done(text):
+    if must or done(text) or "I got stuck" in text:
         return check(name, done(text), text)
     print(f"  ----  {name}\n" + text, flush=True)
 
@@ -274,6 +274,7 @@ def main():
             ask(vm, "make a folder called trip and put a file list.txt with three things to pack in it",
                 lambda t: vm.run("grep -c . ~/trip/list.txt")[1].isdigit() and int(vm.run("grep -c . ~/trip/list.txt")[1]) >= 3)
             vm.picture("3-request")
+            ask(vm, "stop the music", lambda t: "pkill ffplay" in t and "[y/N]" in t)
             ask(vm, "search the web: who won the Nobel Prize in Literature in 2025?",
                 lambda t: "Krasznahorkai" in t, must=False)
             vm.picture("3-search")
