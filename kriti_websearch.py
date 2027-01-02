@@ -52,6 +52,9 @@ RECENCY_KEYWORDS = {
     "score", "result", "match", "2025", "2026",
 }
 
+# Kriti OS sets this: there, nothing he types leaves the computer unless he allows it.
+ONLY_WHEN_ASKED = False
+
 _last_search_ts: float = 0.0   # module-level rate-limit tracker
 
 
@@ -113,8 +116,9 @@ def is_web_worthy(query: str) -> bool:
     Return True if the query likely needs live/recent web data.
     Checked only when auto_trigger=True.
     """
-    q = query.lower()
-    return any(kw in q for kw in RECENCY_KEYWORDS)
+    # Whole words: "know" has "now" in it, and "deliver" has "live".
+    return any(re.sub(r"s$", "", w) in RECENCY_KEYWORDS or w in RECENCY_KEYWORDS
+               for w in re.findall(r"\w+", query.lower()))
 
 
 # ── Search ────────────────────────────────────────────────────────────────────
@@ -223,4 +227,4 @@ def should_search(
         return False
     if explicit:
         return True
-    return cfg.get("auto_trigger", True) and is_web_worthy(query)
+    return not ONLY_WHEN_ASKED and cfg.get("auto_trigger", True) and is_web_worthy(query)

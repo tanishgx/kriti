@@ -13,6 +13,7 @@ Design principles:
 
 import contextlib
 import datetime
+import importlib.util
 import io
 import itertools
 import json
@@ -1733,6 +1734,31 @@ class TestOsRequest(unittest.TestCase):
         self.assertEqual(chat[-1]["content"], "I couldn't look it up.")
         (seen, _), web = run(["[[WEB_SEARCH:weather]]", "yes"] + ["[[WEB_SEARCH:weather]]"] * 8, return_value=[])
         self.assertEqual(web.call_count, 2)
+
+    def test_nothing_is_looked_up_unless_he_allows_it(self):
+        spec = importlib.util.spec_from_file_location(
+            "real_websearch", os.path.join(os.path.dirname(os.path.abspath(kriti.__file__)), "kriti_websearch.py"))
+        ws = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ws)
+        self.assertIs(kriti.kriti_websearch.ONLY_WHEN_ASKED, True)     # set by kriti_os
+        with patch.object(ws, "ONLY_WHEN_ASKED", True):
+            self.assertFalse(ws.should_search("the weather today", {"enabled": True, "auto_trigger": True}, None))
+        for text, does in (("the weather today", True), ("any updates?", True), ("do you know me", False),
+                           ("deliver the letter", False), ("latest scores", True)):    # on the Mac
+            self.assertEqual(ws.should_search(text, {}, None), does, text)
+        ws = kriti.kriti_websearch
+        for yes, first, searched in (
+                (False, "[[WEB_SEARCH:my secret]]", []),
+                (True, "[[WEB_SEARCH:one]]\n[[WEB_SEARCH:two]]", ["one"]),
+                (True, "[[WEB_SEARCH:two]]\n[[SHELL:ls]]", [])):
+            with patch.object(ws, "load_config", return_value={"enabled": True}), \
+                 patch.object(ws, "web_search", return_value=[]) as web, \
+                 patch.object(kriti_os, "run_shell", return_value=(0, "")):
+                seen, chat = self._run([first, "yes" if "SHELL" not in first else "Done.", "Done."], approve=yes)
+            self.assertEqual([c.args[0] for c in web.call_args_list], searched)
+            if not yes:
+                self.assertEqual(len(seen), 2)
+                self.assertIn("declined", chat[-1]["content"])
 
     def test_web_search_is_offered_only_when_it_is_on(self):
         for on in (True, False):

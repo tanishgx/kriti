@@ -35,6 +35,11 @@ import kriti_reminders
 import kriti_tools
 from kriti_ui import clr, color
 
+if kriti._WEBSEARCH_AVAILABLE:
+    # Kriti's chat screen sends a request with a word such as "today" straight to a search
+    # engine. Here that would be his private words, unasked, from an offline computer.
+    kriti.kriti_websearch.ONLY_WHEN_ASKED = True
+
 DEFAULT_MODEL  = os.environ.get("KRITI_MODEL", "gemma4")
 DEFAULT_VISION = os.environ.get("KRITI_VISION_MODEL", "qwen3-vl:4b-instruct")
 OPENSKY_BIN    = os.environ.get("KRITI_OPENSKY", "kriti-opensky")
@@ -243,7 +248,8 @@ def approve(action, payload):
         return False
     if not sys.stdin.isatty():
         return False
-    label = "Run this command?" if action == "SHELL" else "Hand this to Opensky?"
+    label = {"SHELL": "Run this command?", "WEB_SEARCH": "Look this up on the web? DuckDuckGo gets to see it:"
+             }.get(action, "Hand this to Opensky?")
     print(color(f"\n  {label}", "yellow"))
     for line in payload.split("\n"):
         print("    " + color(line, "bold"))
@@ -827,7 +833,7 @@ def looks_wrong(state, messages, offered, command, text):
 _SEARCH = re.compile(r"duckduckgo\.com|google\.[a-z.]+/search|bing\.com/search|\bddgs\b")
 
 
-_WEB_SEARCH = re.compile(r"^\s*(\[\[WEB_SEARCH:.+\]\])\s*$", re.M)
+_WEB_SEARCH = re.compile(r"^\s*(\[\[WEB_SEARCH:(.+)\]\])\s*$", re.M)
 
 
 def needs_the_web(state, messages, offered, action, text):
@@ -904,8 +910,17 @@ def request(state, text):
                      f"action. My request was: {text}"}]
                 fit(messages)
                 continue
-        _, notes, pending = kriti.parse_kriti_actions(
-            rest, state, confirm=kriti._confirm_action if untrusted else None)
+        if web and permitted("WEB_SEARCH", persona) and not approve("WEB_SEARCH", web.group(2)):
+            print(color("  ✗ Not searched.", "dim"))
+            record += [{"role": "assistant", "content": reply.strip()},
+                       {"role": "user", "content": "WEB_SEARCH was NOT run: the user declined it."}]
+            print(color("  Tell me what you'd like instead.", "dim"))
+            break
+        if actions or web:      # one step at a time, and only the search that he saw
+            rest = "\n".join(line for line in rest.splitlines()
+                             if not _WEB_SEARCH.match(line) or web and line.strip() == web.group(1))
+        _, notes, pending = kriti.parse_kriti_actions(rest, state, confirm=(
+            lambda a, p: a == "WEB_SEARCH" or kriti._confirm_action(a, p)) if untrusted else None)
         for note in notes:
             print(note)
         for p in pending:
