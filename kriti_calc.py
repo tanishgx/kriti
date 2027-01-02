@@ -7,6 +7,12 @@ import math
 import operator
 import re
 
+
+def _loan(amount, rate, months):
+    """What a loan costs each month."""
+    return round(amount * rate / (1 - (1 + rate) ** -months) if rate else amount / months, 2)
+
+
 _OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
         ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.Pow: operator.pow,
         ast.USub: operator.neg, ast.UAdd: operator.pos}
@@ -14,6 +20,7 @@ _FUNCTIONS = {"sqrt": math.sqrt, "round": round, "abs": abs, "min": min, "max": 
               "ceil": math.ceil, "log": math.log, "log10": math.log10, "log2": math.log2, "exp": math.exp,
               "sin": math.sin, "cos": math.cos, "tan": math.tan, "asin": math.asin, "acos": math.acos,
               "atan": math.atan, "radians": math.radians, "degrees": math.degrees,
+              "loan": lambda amount, percent, years: _loan(amount, percent / 1200, years * 12),
               "sum": lambda *a: sum(a), "average": lambda *a: sum(a) / len(a), "mean": lambda *a: sum(a) / len(a)}
 
 
@@ -91,4 +98,5 @@ def calc(text, today=None):
     except ZeroDivisionError:
         raise ValueError("That divides by zero") from None
     except (SyntaxError, TypeError, OverflowError, RecursionError, MemoryError):
-        raise ValueError("Write one sum, such as (5*12+8)*2.54 or 2027-08-15 - today") from None
+        raise ValueError("Write one sum in numbers, such as (5*12+8)*2.54 or 2027-08-15 - today or, for what "
+                         "500000 at 9% for 5 years cost each month, loan(500000, 9, 5)") from None

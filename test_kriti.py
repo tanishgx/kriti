@@ -1342,10 +1342,39 @@ class TestReminders(unittest.TestCase):
         }.items():
             got = kriti_reminders.when_is(text, self.NOW)
             self.assertIsNotNone(got, text)
-            self.assertEqual((got[0].strftime("%Y-%m-%d %H:%M"), got[1]), (want, False), text)
+            self.assertEqual((got[0].strftime("%Y-%m-%d %H:%M"), got[1]), (want, {}), text)
         for text in ("daily 21:00", "every day at 9pm"):
             self.assertEqual(kriti_reminders.when_is(text, self.NOW),
-                             (datetime.datetime(2027, 1, 1, 21, 0), True), text)
+                             (datetime.datetime(2027, 1, 1, 21, 0), {"days": list(range(7))}), text)
+
+    def test_repeated_ones(self):     # NOW is a Friday, 15:30
+        for text, want in {
+            "every monday 09:00": "2027-01-04 09:00 every Mon", "every mon and thu at 9am": "2027-01-04 09:00 every Mon, Thu",
+            "fridays 15:00": "2027-01-08 15:00 every Fri", "every friday 18:00": "2027-01-01 18:00 every Fri",
+            "weekdays 07:00": "2027-01-04 07:00 every Mon, Tue, Wed, Thu, Fri", "every weekend 10:00": "2027-01-02 10:00 every Sat, Sun",
+            "weekly monday 08:00": "2027-01-04 08:00 every Mon", "monthly 5 09:00": "2027-01-05 09:00 day 5 of every month",
+            "every month on the 1st at 9am": "2027-02-01 09:00 day 1 of every month",
+            "5th of every month 09:00": "2027-01-05 09:00 day 5 of every month",
+            "monthly 31 09:00": "2027-01-31 09:00 day 31 of every month"}.items():
+            with patch.object(kriti_reminders, "_save"):
+                r = kriti_reminders.add(text, "x", self.NOW)
+            self.assertIsNotNone(r, text)
+            self.assertEqual(f"{r['at'][:16].replace('T', ' ')} {kriti_reminders.show(r)[:-9]}", want, text)
+        for text in ("every 09:00", "every blue 09:00", "monthly 32 09:00", "monthly 09:00", "every month 09:00"):
+            self.assertIsNone(kriti_reminders.when_is(text, self.NOW), text)
+
+    def test_the_end_of_short_months(self):
+        kriti_reminders.add("monthly 31 09:00", "rent", self.NOW)
+        seen = []
+        for day in range(150):
+            seen += [r["at"][:10] for r in kriti_reminders.take_due(self.NOW + datetime.timedelta(days=day))]
+        self.assertEqual(seen, ["2027-01-31", "2027-02-28", "2027-03-31", "2027-04-30"])
+
+    def test_those_of_an_older_version_still_repeat(self):
+        kriti_reminders._save([{"at": "2027-01-01T09:00:00", "daily": True, "text": "x"}])
+        self.assertTrue(kriti_reminders.show(kriti_reminders.load()[0]).startswith("every day 09:00"))
+        kriti_reminders.take_due(self.NOW)
+        self.assertEqual(kriti_reminders.load()[0]["at"], "2027-01-02T09:00:00")
 
     def test_unclear_or_past_times_are_refused(self):
         for text in ("", "soon", "5", "0m", "25:00", "13pm", "today 09:00", "2026-12-31 09:00",
@@ -1380,6 +1409,8 @@ class TestReminders(unittest.TestCase):
             self.assertFalse(kriti_os.perform("UNREMIND", "7", {}, False)[1])
             self.assertEqual(kriti_os.to_tag("UNREMIND", {"number": 1}), "[[UNREMIND:1]]")
             self.assertTrue(kriti_os.perform("UNREMIND", "1", {}, False)[1])
+            kriti_reminders.add("daily 21:00", "y")
+            self.assertTrue(kriti_os.perform("UNREMIND", "all", {}, False)[1])
         self.assertEqual(kriti_reminders.load(), [])
 
 
@@ -1652,6 +1683,42 @@ class TestOsRequest(unittest.TestCase):
             seen, _ = self._run(["[[CALC:2340 + 15%]]", "[[CALC:2340 * 1.15]]", "2691"])
         self.assertIn("write * 1.15", seen[1][-1]["content"])
         self.assertIn("= 2691", seen[2][-1]["content"])
+
+    def test_a_command_that_would_empty_its_own_file(self):
+        for command, want in {
+            "tr a-z A-Z < n.txt > n.txt": "tr a-z A-Z < n.txt > n.txt.new && cp n.txt.new n.txt && rm n.txt.new",
+            "cd x && sort -u n.txt | head > ./n.txt": "cd x && sort -u n.txt | head > ./n.txt.new && cp ./n.txt.new ./n.txt && rm ./n.txt.new",
+            "(head -1 a.csv; tail -n +2 a.csv | sort) > a.csv":
+                "(head -1 a.csv; tail -n +2 a.csv | sort) > a.csv.new && cp a.csv.new a.csv && rm a.csv.new",
+            "sed s/a/b/ 'my n.txt' > 'my n.txt'": "sed s/a/b/ 'my n.txt' > 'my n.txt.new' && cp 'my n.txt.new' 'my n.txt' && rm 'my n.txt.new'",
+            }.items():
+            self.assertEqual(kriti_os.save_aside(command), want)
+        for command in ("sort n.txt > m.txt", "cat m.txt >> n.txt", "echo n.txt > n.txt", "cat n.txt; echo hi > n.txt", "sort n.txt",
+                        "sort n.txt -o n.txt", "ls 2> n.txt", "cat > n.txt <<'END'\nn.txt\nEND", "make n.txt 2>&1"):
+            self.assertEqual(kriti_os.save_aside(command), command)
+        with tempfile.TemporaryDirectory() as d:
+            with open(d + "/n.txt", "w") as f:
+                f.write("red\n")
+            self._run([f"[[SHELL:tr a-z A-Z < {d}/n.txt > {d}/n.txt]]", "Done."])
+            with open(d + "/n.txt") as f:
+                self.assertEqual(f.read(), "RED\n")
+            self.assertEqual(os.listdir(d), ["n.txt"])
+
+    def test_announcing_is_not_doing(self):
+        seen, chat = self._run(["[[SHELL:true]]", "I need to create the plan and write it to plan.txt.",
+                                "[[SHELL:echo maths]]", "Done."])
+        self.assertIn("call the action for it now", seen[2][-1]["content"])
+        self.assertEqual(len(seen), 4)
+        self.assertNotIn("I need to create", str(chat))
+        for reply in ("Your files are safe.", "I will remind you at six.", "You need to create it yourself."):
+            self.assertEqual(len(self._run([reply])[0]), 1, reply)
+        self.assertEqual(len(self._run(["I'll look for it.", "I'll look for it."])[0]), 2)
+
+    def test_no_password_is_a_no(self):
+        with patch.object(kriti_os, "run_shell", return_value=(1, "sudo: a password is required\n")):
+            seen, chat = self._run(["[[SHELL:sudo apt install x]]", "never asked"])
+        self.assertEqual(len(seen), 1)
+        self.assertIn("didn't give his password", chat[-1]["content"])
 
     def test_a_timer_does_not_block_the_shell(self):
         with patch.object(kriti, "_run_pomodoro_session", side_effect=AssertionError), \
@@ -2089,6 +2156,7 @@ class TestCalc(unittest.TestCase):
                 "(5*12+8)*2.54": "172.72", "15% of 2340": "351", "2,350 / 4": "587.5", "1,50,000*0.085": "12750",
                 "2027-08-15 - today": "225 days", "today + 45": "2027-02-16, a Tuesday", "today + 1": "2027-01-03, a Sunday",
                 "17:30 - 9:15": "8 h 15 min", "max(1,200)": "200", "0.1+0.2": "0.3", "2^10": "1024",
+                "loan(500000, 9, 5)": "10379.18", "loan(1200, 0, 1)": "100", "1947-08-15": "1947-08-15, a Friday",
                 "₹1,275 × 3": "3825", "Rs 450 + Rs 120": "570", "(98.6-32)*5/9 =": "37", "17 % 5": "2"}.items():
             self.assertEqual(kriti_calc.calc(text, day), result, text)
 

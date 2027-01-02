@@ -275,6 +275,10 @@ def main():
         check("the letters get bigger and smaller", (huge, rows()) == (before // 2, before), f"{before} {huge} {rows()}")
         text = vm.run("echo 1 > gone.txt; trash gone.txt && test ! -e gone.txt && trash --back && cat gone.txt && rm gone.txt")[1]
         check("what was deleted comes back", text.endswith("1"), text)
+        vm.type("/lock\n")
+        locked = vm.wait_for(r"[Ll]ocked", 20)
+        vm.type(f"{PASSWORD}\n")
+        check("the screen can be locked", bool(locked and vm.wait_for(DONE, 20)), vm.screen())
         text = vm.run("cd /tmp && printf '# Hello\\nRs ₹ 20\\n' > l.txt && kriti-pdf l.txt && pdftotext l.pdf -")[1]
         check("it makes a PDF", "Hello" in text and "₹ 20" in text, text)
         check("the browser for Opensky starts", vm.run(

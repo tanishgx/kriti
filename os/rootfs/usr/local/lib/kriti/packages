@@ -1,7 +1,7 @@
 linux-image-generic-hwe-24.04 linux-firmware initramfs-tools zstd
 systemd systemd-sysv systemd-boot-efi systemd-resolved systemd-timesyncd dbus dbus-user-session libpam-systemd polkitd
 network-manager wpasupplicant wireless-regdb ca-certificates curl iproute2 iputils-ping
-sudo kbd console-setup locales bash-completion less nano vim-tiny git htop file unzip man-db w3m tzdata cron
+sudo kbd vlock console-setup locales bash-completion less nano vim-tiny git htop file unzip man-db w3m tzdata cron
 bc jq ncal tree zip wget lsof tmux sqlite3 poppler-utils imagemagick
 brightnessctl rsync dosfstools fdisk e2fsprogs efibootmgr
 udisks2 exfatprogs ntfs-3g psmisc alsa-utils firmware-sof-signed

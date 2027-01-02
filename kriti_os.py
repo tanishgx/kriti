@@ -72,12 +72,15 @@ You have full use of this computer through these actions:
 - CALC works out a sum, exactly and at once. You get sums wrong, so never do one
   yourself, and turn units and dates into one too: [[CALC:(5*12+8)*2.54]]
   [[CALC:15% of 2340]]  [[CALC:2027-08-15 - today]]  [[CALC:17:30 - 9:15]]
+  The day of the week of a date: [[CALC:1947-08-15]] What 500000 at 9% a year for 5
+  years cost each month: [[CALC:loan(500000, 9, 5)]]
 Screen brightness of a laptop: [[SHELL:brightnessctl set 50%]]
 Sound volume: [[SHELL:amixer -q sset Master 50% unmute]]
 Play music: [[SHELL:ffplay -nodisp -autoexit -loglevel error song.mp3 >/dev/null 2>&1 &]]
 Stop it: [[SHELL:pkill ffplay]]
 USB sticks are opened by themselves, LIVE STATUS shows where. Before he takes one
 out: [[SHELL:kriti-eject]]
+Time elsewhere: [[SHELL:TZ=America/New_York date]]
 Files with the same content:
 [[SHELL:find . -type f -exec md5sum {} + | sort | uniq -w32 -D]]
 Delete: [[SHELL:trash old.txt]] Bring back what was deleted last: [[SHELL:trash --back]]
@@ -93,7 +96,8 @@ Errors of this computer: [[SHELL:sudo journalctl -b -p err --no-pager | tail -30
 Size of the letters on the screen: [[SHELL:kriti-letters big]] or huge or normal
 Get the newest version of you: [[SHELL:sudo kriti-update]]
 Restart: [[SHELL:systemctl reboot]] Shut down: [[SHELL:systemctl poweroff]]
-No printer is set up. His own password he changes himself: tell him to type !passwd
+No printer and no Bluetooth is set up. Two things he does himself: to change his own
+password he types !passwd, to lock the screen /lock
 The computer shows him each command and he approves or declines it there. So call
 the action right away. Never ask for permission in text, never say you can't, and
 never just describe the command. Nobody can type into a running command, so use
@@ -119,7 +123,7 @@ How to work:
 - Answer in the language he writes in, always in Latin letters.
 - "It", "that" or "them" is what the last messages were about. Don't ask which one
   he means if they show it: he sees each command before it runs.
-- Answer general knowledge yourself, without an action. If he asks you to write something, write it as your answer. Save it only if he says so.
+- Answer general knowledge, advice and explanations yourself, without an action. If he asks you to write something, write it as your answer. Save it only if he says so.
 - Only for what changes, such as news, weather or prices, look on the web. If that
   fails, say so, and say what you do know.
 
@@ -129,7 +133,8 @@ If you have no tools to call, write the action alone on its own line instead:
 print("hello")
 END]]
 [[OPENSKY:on https://example.org open the page about domains and read out its first line]]
-[[REMIND:20m|drink water]]  [[REMIND:tomorrow 09:00|call the bank]]  [[UNREMIND:1]]
+[[REMIND:20m|drink water]]  [[REMIND:every monday 09:00|hand in the report]]
+[[UNREMIND:1]]  [[UNREMIND:all]]
 [[DONE:task id]]  [[UNDONE:task id]]  [[QUEST_DONE:quest id:milestone number]]
 [[ADD_TASK:what to do|area|value]]  [[ADD_RECURRING:what|area|value|daily]]
 [[ADD_QUEST:title|step one;step two|bonus|YYYY-MM-DD]]
@@ -151,9 +156,9 @@ _ACTIONS = {
     "CALC":    ("Work out a sum exactly: numbers, units, days between dates.",
                 {"sum": "Such as (5*12+8)*2.54 or 15% of 2340 or 2027-08-15 - today"}),
     "REMIND":  ("Remind the user of something later, once or every day. Also for timers and alarms.",
-                {"when": "One of: " + kriti_reminders.HOW + ". For every day (har roz), start with daily",
+                {"when": "One of: " + kriti_reminders.HOW + ". Every day (har roz) is daily",
                  "text": "What to remind him of, in a few words, without the time"}),
-    "UNREMIND": ("Cancel a reminder.", {"number": "Its number in LIVE STATUS"}),
+    "UNREMIND": ("Cancel a reminder.", {"number": "Its number in LIVE STATUS, or all"}),
 }
 TOOLS = copy.deepcopy([t for t in kriti_tools.TOOLS if t["function"]["name"] in _USUAL])
 for _t in TOOLS:
@@ -473,6 +478,10 @@ def remind(action, payload):
     """Set or cancel a reminder. Returns (result text, ok)."""
     if action == "UNREMIND":
         number = payload.strip()
+        if number.lower() in ("all", "everything", "sab"):
+            result = f"Cancelled all {kriti_reminders.drop_all()}"
+            print(color("  ✓ " + result, "bright_green"))
+            return result, True
         gone = kriti_reminders.drop(int(number)) if number.isdigit() else None
         result = f"Cancelled: {kriti_reminders.show(gone)}" if gone else "There is no reminder with that number."
         ok = bool(gone)
@@ -484,6 +493,9 @@ def remind(action, payload):
         ok = bool(new)
     print(color("  " + ("✓ " if ok else "✗ ") + printable(result), "bright_green" if ok else "red"))
     return result, ok
+
+
+_NO_PASSWORD = re.compile(r"sudo: (a password is required|no password was provided|\d+ incorrect password)")
 
 
 def perform(action, payload, state, untrusted):
@@ -509,6 +521,8 @@ def perform(action, payload, state, untrusted):
             body = f"$ {payload}\n{printable(output).strip()}"
             return kriti.untrusted_block("COMMAND RESULT", body), None
         print(color(f"  exit {code}", "dim" if code == 0 else "red"))
+        if code and _NO_PASSWORD.search(output):      # his no, which she'd try to get around
+            return f"{action} was NOT run: he didn't give his password.", None
         body = f"$ {payload}\n{printable(output).strip() or '(no output)'}\n(exit code {code})"
         return kriti.untrusted_block("COMMAND RESULT", body), code == 0
     ok, text = run_opensky(payload, state)
@@ -806,9 +820,9 @@ CHAT_FILE    = os.path.join(kriti.SAVE_DIR, "kriti_os_chat.json")
 CHAT_KEEP    = 20     # messages at most; then it's cut to half
 RESULT_KEEP  = 600    # characters of an old result
 # The model reads 8192 tokens at most, and Ollama silently drops what's over. Her
-# instructions and the list of actions take about 2400 (measured), tokens() can be
+# instructions and the list of actions take about 3050 (measured), tokens() can be
 # 15% too low, and an answer that writes a file needs room too.
-CONVERSATION_LIMIT = 4300   # tokens
+CONVERSATION_LIMIT = 3700   # tokens
 STATUS_ROOM  = 1000   # of those for the status and the new request
 
 
@@ -957,6 +971,29 @@ def quote_names(command):
     return command
 
 
+_INTO = re.compile(r"""(.*[^>&\d\s])\s*>\s*("[^"$`\\]+"|'[^']+'|[\w./-]+)\s*""")
+
+
+def save_aside(command):
+    """tr a-z A-Z < list.txt > list.txt empties the file, as bash clears it before tr gets
+    to read it. So write next to it first. He sees the result."""
+    m = _INTO.fullmatch(command)
+    if not m:
+        return command
+    # The last of several commands, but not of those inside ( )
+    last = re.split(r"(?:&&|;)(?![^(]*\))", m.group(1))[-1]
+    try:
+        words = shlex.shlex(last, posix=True, punctuation_chars=True)
+        words.whitespace_split = True
+        words, [name] = list(words), shlex.split(m.group(2))
+    except ValueError:
+        return command
+    if words[:1] in (["echo"], ["printf"]) or os.path.normpath(name) not in map(os.path.normpath, words):
+        return command
+    new, old = shlex.quote(name + ".new"), shlex.quote(name)
+    return f"{m.group(1)} > {new} && cp {new} {old} && rm {new}"
+
+
 def looks_wrong(state, messages, offered, command, text):
     """Have her check a command before he sees it. Small models now and then pick the
     wrong file, but notice it when asked: in a trial, 12 of 15 wrong commands were
@@ -992,6 +1029,12 @@ def needs_the_web(state, messages, offered, action, text):
     return not answer.strip().lower().startswith("no")
 
 
+# "I need to create the study plan and write it to plan.txt." And that was all.
+_PROMISE = re.compile(r"(?:^|[.!?,:]\s+|\b(?:so|and|but) )(?:I(?:'ll| will| need to| have to| must| am going to|'m going to)|"
+                      r"Let me)(?: now| first| then| next)? (?:create|write|make|save|add|put|move|copy|check|look|find|"
+                      r"try|run|search|use|read|open|calculate|install|delete|remove|rename|sort|start)\b", re.I | re.M)
+
+
 def just_before(history):
     """The last exchange in short, to put next to a new request. The status is long,
     and without this small models no longer know what "it" is in "delete it"."""
@@ -1020,6 +1063,7 @@ def request(state, text):
     silent = False             # whether her last reply had nothing to show or run
     gave_up = False            # whether a web search has failed
     searched = False           # whether she was asked if a search is needed
+    nudged = False             # whether she was told to do what she only announced
     changed = False            # whether one of her commands has changed something
     before = files_here()
     for _ in range(MAX_STEPS):
@@ -1034,7 +1078,7 @@ def request(state, text):
         reply = tidy(reply)
         rest, actions = split_actions(reply)
         if actions and actions[0][0] == "SHELL":
-            quoted = quote_names(actions[0][1])
+            quoted = save_aside(quote_names(actions[0][1]))
             reply = reply.replace(actions[0][1], quoted, 1)
             actions[0] = ("SHELL", quoted)
         if len(actions) > 1 or actions and "[[" not in reply:
@@ -1089,7 +1133,16 @@ def request(state, text):
         silent = False
         nothing = bool(web and not found)      # the search failed, most likely offline
         if not actions and not found and (not nothing or gave_up):
-            break
+            if nudged or notes or pending or not _PROMISE.search(rest):
+                break
+            nudged = True
+            record.pop()
+            messages += [{"role": "assistant", "content": reply.strip()},
+                         {"role": "user", "content":
+                          "Nothing has run for that yet. If something is left to do, call the action for it "
+                          f"now. If not, tell me the outcome. My request was: {text}"}]
+            fit(messages)
+            continue
         gave_up = nothing
 
         # One at a time, so she sees each result before deciding what's next.
@@ -1188,6 +1241,7 @@ HELP = """
     /reboot       restart                       /off       shut down
     /reminders    what I'll remind you of       /reminders drop 2   cancel one
     /update       get the newest Kriti (your files and models stay)
+    /lock         lock the screen, until you type your password
     /eject        close USB sticks before you take them out
     /install      copy this system to another disk, such as the one in this computer
     /exit         leave to a plain shell        Ctrl+C     stop what's happening
@@ -1296,6 +1350,8 @@ def handle(line, state):
     elif word == "/eject":
         kriti_drives.step_out()
         run_yourself("kriti-eject")
+    elif word == "/lock":
+        run_yourself("vlock")
     elif word == "/install":
         run_yourself("sudo kriti-install")
     elif word in ("/exit", "exit", "/quit"):
