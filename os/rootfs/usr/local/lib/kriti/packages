@@ -5,7 +5,7 @@ sudo kbd console-setup locales bash-completion less nano vim-tiny git htop file 
 bc jq ncal tree zip wget lsof tmux sqlite3 poppler-utils imagemagick
 brightnessctl rsync dosfstools fdisk e2fsprogs efibootmgr
 udisks2 exfatprogs ntfs-3g psmisc alsa-utils firmware-sof-signed
-python3 python3-pip python3-blessed python3-requests python3-psutil python3-pil python3-numpy
+python3 python3-pip python3-blessed python3-requests python3-psutil python3-pil python3-numpy python3-cairo
 python3-apscheduler python3-pyperclip xclip
 xvfb openbox xdotool ffmpeg xdg-utils fonts-dejavu-core fonts-noto-color-emoji
 mousepad galculator pcmanfm epiphany-browser adwaita-icon-theme librsvg2-common

@@ -1,0 +1,122 @@
+#!/usr/bin/python3
+"""Make a PDF with real text, A4, out of a text file.
+
+  kriti-pdf letter.txt             makes letter.pdf
+  kriti-pdf letter.txt for-ma.pdf  with another name
+  kriti-pdf one.txt two.txt all.pdf
+
+"# " in front of a line makes it a heading, "## " a smaller one. Lines with columns
+keep them. For pictures: convert a.jpg b.jpg all.pdf
+"""
+import os
+import re
+import sys
+
+WIDTH, HEIGHT, MARGIN = 595.28, 841.89, 62
+SANS, MONO = "DejaVu Sans", "DejaVu Sans Mono"
+
+
+def style(line):
+    """(text, font, size, bold, space above) for one line of the file."""
+    m = re.match(r"(#{1,3})\s+(.+)", line)
+    if m:
+        return m.group(2), SANS, {1: 17, 2: 13.5, 3: 11.5}[len(m.group(1))], True, 8
+    if re.search(r"\S {2,}\S|\S\t", line):      # columns
+        return line.expandtabs(8), MONO, 9.5, False, 0
+    return line.expandtabs(4), SANS, 11, False, 0
+
+
+def wrap(text, wide, limit):
+    """Break one line into as many as it needs. What follows a list sign or spaces at the
+    start is indented like the first."""
+    lead = re.match(r"\s*(?:[-*•]\s+|\d{1,2}[.)]\s+)?", text).group()
+    out, line = [], ""
+    for word in re.findall(r"\s*\S+", text) or [""]:
+        while True:
+            if wide(line + word) <= limit:
+                line += word
+                break
+            if line.strip() and len(line.strip()) > len(lead.strip()):
+                out.append(line)
+                line, word = " " * len(lead), word.lstrip()
+                continue
+            cut = next((n for n in range(len(word), 0, -1) if wide(line + word[:n]) <= limit), 1)
+            out.append(line + word[:cut])       # longer than a whole line, such as an address
+            line, word = " " * len(lead), word[cut:]
+            if not word:
+                break
+    return out + [line] if line.strip() or not out else out
+
+
+def make(texts, target):
+    import cairo
+    made = target + ".part"
+    pages = []      # each a list of (y, text, font, size, bold)
+    probe = cairo.Context(cairo.PDFSurface(None, WIDTH, HEIGHT))
+
+    def font(c, name, size, bold):
+        c.select_font_face(name, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD if bold else cairo.FONT_WEIGHT_NORMAL)
+        c.set_font_size(size)
+
+    for text in texts:
+        pages.append([])
+        y = MARGIN
+        for line in text.replace("\r", "").rstrip().split("\n"):
+            for part in line.split("\f"):
+                shown, name, size, bold, above = style(part)
+                font(probe, name, size, bold)
+                y += above if pages[-1] else 0
+                for piece in wrap(shown.rstrip(), lambda t: probe.text_extents(t).x_advance, WIDTH - 2 * MARGIN):
+                    if y + size * 1.4 > HEIGHT - MARGIN:
+                        pages.append([])
+                        y = MARGIN
+                    y += size * 1.4
+                    pages[-1].append((y, piece, name, size, bold))
+    surface = cairo.PDFSurface(made, WIDTH, HEIGHT)
+    surface.set_metadata(cairo.PDF_METADATA_TITLE, os.path.splitext(os.path.basename(target))[0])
+    c = cairo.Context(surface)
+    for number, page in enumerate(pages, 1):
+        for y, text, name, size, bold in page:
+            font(c, name, size, bold)
+            c.move_to(MARGIN, y)
+            c.show_text(text)
+        if len(pages) > 1:
+            font(c, SANS, 9, False)
+            c.move_to(WIDTH / 2 - 10, HEIGHT - MARGIN / 2)
+            c.show_text(f"{number} / {len(pages)}")
+        c.show_page()
+    surface.finish()
+    os.replace(made, target)
+    return len(pages)
+
+
+def main(args):
+    if not args or args[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0 if args else 2
+    target = args.pop() if len(args) > 1 and args[-1].lower().endswith(".pdf") else os.path.splitext(args[0])[0] + ".pdf"
+    texts = []
+    for path in args:
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+            if b"\0" in data:
+                raise ValueError
+            texts.append(data.decode("utf-8"))
+        except OSError as e:
+            print(f"{path}: {e.strerror}")
+            return 1
+        except ValueError:
+            print(f"{path} isn't a text file. For pictures: convert a.jpg b.jpg all.pdf")
+            return 1
+    try:
+        n = make(texts, target)
+    except OSError as e:
+        print(f"{target}: {e}")
+        return 1
+    print(f"Made {target}, {n} page{'s' * (n != 1)}.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

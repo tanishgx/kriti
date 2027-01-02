@@ -164,6 +164,7 @@ You can keep using it from the stick, or type `/install` to copy it, with your f
 | "set a timer for 10 minutes", "wake me up at 6:30" | the same, as a message with a beep |
 | "delete old.txt", then "bring it back" | she puts things into a trash, so they can come back. `!trash --empty` frees the space |
 | "how many days until 15 August?", "15% of 2340" | she calculates it exactly, without asking you |
+| "make a PDF from letter.txt" | an A4 page with real text. A line that starts with `# ` becomes a heading |
 | "the letters are too small" | bigger letters on the screen, also after a restart: `!kriti-letters big`, `huge` or `normal` |
 | `/update` | get the newest Kriti from GitHub; your files, settings and models stay |
 | `/eject` | close USB sticks and memory cards before you take them out. They open by themselves when you plug them in, and she tells you where |

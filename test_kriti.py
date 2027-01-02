@@ -2152,6 +2152,29 @@ class TestTrash(unittest.TestCase):
         self.assertFalse(kriti_os.warnings("trash c.txt"))
 
 
+class TestPdf(unittest.TestCase):
+
+    def setUp(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "os/rootfs/usr/local/bin/kriti-pdf")
+        self.pdf = types.ModuleType("kriti_pdf")
+        with open(path) as f:
+            exec(compile(f.read(), path, "exec"), self.pdf.__dict__)
+
+    def test_long_lines_are_broken_and_nothing_is_lost(self):
+        for text in ("one two three four five six seven", "- a point that goes on and on for long", "x" * 95,
+                     "  indented text that is long enough", "go to https://example.org/" + "a" * 50 + " now", "", "a"):
+            lines = self.pdf.wrap(text, len, 20)
+            self.assertTrue(all(len(line) <= 20 for line in lines), lines)
+            self.assertEqual("".join("".join(lines).split()), "".join(text.split()))
+        self.assertEqual(self.pdf.wrap("- a point that goes on", len, 12), ["- a point", "  that goes", "  on"])
+
+    def test_headings_and_columns(self):
+        self.assertEqual(self.pdf.style("# Hi")[0::3], ("Hi", True))
+        self.assertEqual(self.pdf.style("#1 in the list")[3], False)
+        self.assertIn("Mono", self.pdf.style("Chairs     3750")[1])
+        self.assertNotIn("Mono", self.pdf.style("    only indented text")[1])
+
+
 class TestLearning(unittest.TestCase):
     """What the model has read is kept on the disk, and only used if nothing has changed."""
 
